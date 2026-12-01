@@ -63,6 +63,7 @@ type Orchestrator struct {
 	defaultEnvName string                   // follow-style default (dwelling ops switch)
 	execTimeout    time.Duration            // I6: config override ?: 60s contract default
 	imageLister    func() ([]string, error) // docker image enumeration (nil = unsupported)
+	pullCache      map[string]time.Time     // async_list pull-truth TTL (burst calls don't multiply probes)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -96,6 +97,7 @@ func New(deps Deps) (*Orchestrator, error) {
 		imageLister:   deps.ImageLister,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
+		pullCache:     map[string]time.Time{},
 	}
 	o.reconcileHandles(deps.Backend)
 	return o, nil
@@ -110,6 +112,22 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		return // ledger read failure is not a boot failure
 	}
 	for _, h := range rows {
+		// build rows are the C-4 exception: not a process — the honest
+		// probe is the tagged image appearing (exec-inspect on a bld- id
+		// always answers NotFound: a false oracle). Arm the image watcher;
+		// until it fires the row reads stale:true (AsyncList).
+		if strings.HasPrefix(h.ID, "bld-") {
+			tag := strings.TrimPrefix(h.Cmd, "build ")
+			if i := strings.Index(tag, " (dockerfile="); i >= 0 {
+				tag = tag[:i]
+			}
+			if bb, ok := be.(interface {
+				ReapBuildByTag(handleID, tag string) bool
+			}); ok && bb.ReapBuildByTag(h.ID, tag) {
+				o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: build reaper re-armed", h.ID)
+			}
+			continue
+		}
 		// companion rows route to their machine's daemon truth (D-21: the
 		// ledger must never assert a terminal state a live process refutes);
 		// docker rows keep the exec-inspect probe.
@@ -151,6 +169,17 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		if resolved && !running {
 			_ = o.store.MarkHandleDead(h.ID, "exit_unknown")
 			o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: handle dead at boot", h.ID+" exit_unknown")
+			continue
+		}
+		// resolved-and-running (or unresolved) docker exec rows: re-arm the
+		// reaper (C-4, L5 reattach symmetry) — death-watch resumes, the row
+		// needs no stale marker because the probe just answered for it.
+		if h.ExeEnv == "docker" && !strings.HasPrefix(h.ID, "bld-") {
+			if b, ok := o.backend.(interface {
+				ReapHandleByID(handleID string) bool
+			}); ok && b.ReapHandleByID(h.ID) {
+				o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: reaper re-armed", h.ID)
+			}
 		}
 	}
 }

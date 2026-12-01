@@ -290,8 +290,16 @@ func (a orchestratorFaceAdapter) Remove(ctx context.Context, id string, purge bo
 	return a.o.Remove(ctx, id, purge)
 }
 
-func (a orchestratorFaceAdapter) Build(ctx context.Context, envID, tag, dockerfile string) error {
-	return a.o.Build(ctx, envID, tag, dockerfile)
+func (a orchestratorFaceAdapter) BuildAsync(ctx context.Context, envID, tag, dockerfile string) (map[string]any, error) {
+	return a.o.BuildAsync(ctx, envID, tag, dockerfile)
+}
+
+func (a orchestratorFaceAdapter) AsyncList() []map[string]any {
+	return a.o.AsyncList()
+}
+
+func (a orchestratorFaceAdapter) AsyncRead(handleID string) (map[string]any, error) {
+	return a.o.AsyncRead(handleID)
 }
 
 func (a orchestratorFaceAdapter) ListImages(ctx context.Context) ([]string, error) {

@@ -85,7 +85,6 @@ func (s *Server) build() {
 	add("shell_exec", "Execute a command. Blocking by default (returns exit_code/output; timeout 60s kills the process tree — deterministic). async=true: returns {handle_id,pgid} immediately, output goes where your command redirects it; needs a self-contained command (no shell_id). shell_id: run inside an existing session (reuse cd/venv). machine: target a declared machine. Stdin-needing programs (sudo): pipe first — echo 'PW' | sudo -S cmd; multi-command: echo 'PW' | sudo -S -v && sudo cmd. Args: cmd (required), shell_id, machine, timeout_seconds, async.")
 	add("shell_new", "Open an additional shell session on a machine/env (reuse cd/venv state). Args: machine (optional), purpose (optional label).")
 	add("shell_remove", "Terminate and remove a shell session (any state). Args: shell_id (required).")
-	add("shell_list", "List shell sessions (id, machine/env, purpose, state). No args.")
 
 	// —— file family (foraging type: never switches the default) ——
 	add("file_read", "Read a text file with line numbers and pagination. Args: path (required), machine (optional), offset (1-indexed), limit.")
@@ -94,8 +93,9 @@ func (s *Server) build() {
 	add("file_search", "Search file contents (substring/regex) or list files by glob under a directory. Args: pattern (required), path (dir), search_type content|files, machine.")
 
 	// —— sense family (read-only observation) ——
-	add("process_wait", "Resolve an async handle: {handle_id, state, exit_reason}. state=running while alive; terminal states are exited(N)/signaled(N)/exit_unknown (never a fabricated 0). Args: handle_id (required).")
-	add("status", "Full-body read (always true, platform-computed): all envs with lifecycle/backend, process handles alive/dead, capabilities, machines with connection state and mode, default env. Call this first after any wake. No args.")
+	add("async_list", "List every async artifact: exec handles (state pulled to daemon truth), build handles (stale marker when control-plane restarted), and shell:<id> session pseudo-rows. No args — a forgotten handle_id is recoverable here.")
+	add("async_read", "Read one async artifact: exec/build ids return the capture-log tail + state; shell:<id> returns the session's residual output (residual_read: non-destructive — re-reads stable until shell_remove) + busy/terminated aggregation. Args: handle_id (required — async_list to find it).")
+	add("status", "Full-body read (always true, platform-computed): all envs with lifecycle/backend, shell sessions (shells key), process handles, capabilities, machines with connection state and mode, default env. Call this first after any wake. No args.")
 	add("events", "Replay body events since after_seq (process death, state transitions, disconnections, self-healing). Args: after_seq (int; 0 = from start).")
 	add("resource_inspect", "Deep inspection of one resource (default: current env). Args: id (optional).")
 

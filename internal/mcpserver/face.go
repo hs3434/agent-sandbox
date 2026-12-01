@@ -12,12 +12,13 @@ import (
 type OrchestratorFace interface {
 	Create(ctx context.Context, opts CreateOpts) (*ResourceMeta, error)
 	Remove(ctx context.Context, id string, purge bool) error
-	Build(ctx context.Context, envID, tag, dockerfile string) error
+	BuildAsync(ctx context.Context, envID, tag, dockerfile string) (map[string]any, error)
 	ListImages(ctx context.Context) ([]string, error)
 	ShellExec(ctx context.Context, opts ExecOpts, cmd string) (map[string]any, error)
 	ShellNew(ctx context.Context, machine, purpose string) (*ShellInfo, error)
 	ShellRemove(shellID string) bool
-	ShellList() []ShellInfo
+	AsyncList() []map[string]any
+	AsyncRead(handleID string) (map[string]any, error)
 	FileRead(ctx context.Context, machine, path string) (string, error)
 	FileWrite(ctx context.Context, machine, path, content string) error
 	FilePatch(ctx context.Context, machine, path, oldS, newS string, all bool) (int, error)

@@ -1,0 +1,6 @@
+1 SESSION: sh-1796091007467836575
+2 TIMEOUT: exit=124 (want 124)
+3 SNAPSHOT: stable ×2 (0 chars)
+4 DEATH EVENT: piggyback delivered
+5 TERMINATED: residual readable pre-remove
+T2 E2E OK

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -36,7 +37,7 @@ type fileFace interface {
 }
 
 type buildFace interface {
-	Build(ctx context.Context, id resource.ResourceID, opts container.BuildOptions) error
+	BuildAsync(ctx context.Context, id resource.ResourceID, opts container.BuildOptions) (*container.Handle, string, error)
 }
 
 // networkFace reports a body's network address (where others can reach it).
@@ -220,14 +221,45 @@ func (o *Orchestrator) dialectFor(name string) shell.Dialect {
 	return shell.PosixDialect{}
 }
 
-// Build delegates to the docker backend (container family — ssh reports
-// unsupported, AD-027).
-func (o *Orchestrator) Build(ctx context.Context, envID, tag, dockerfile string) error {
+// BuildAsync delegates to the docker backend and registers the ledger row
+// write-ahead (D-35: a running build is ours the moment it exists). The
+// backend's death hook flips terminal state + audit via markHandleDead.
+func (o *Orchestrator) BuildAsync(ctx context.Context, envID, tag, dockerfile string) (map[string]any, error) {
 	bf, ok := o.backendFor(envID).(buildFace)
 	if !ok {
-		return fmt.Errorf("machine %q does not support builds (thin mode: use companion, P1)", envID)
+		return nil, fmt.Errorf("machine %q does not support builds (thin mode: use companion, P1)", envID)
 	}
-	return bf.Build(ctx, resource.ResourceID(envID), container.BuildOptions{Tag: tag, Dockerfile: dockerfile})
+	id := o.idFor(envID)
+	h, warn, err := bf.BuildAsync(ctx, resource.ResourceID(envID), container.BuildOptions{Tag: tag, Dockerfile: dockerfile})
+	if err != nil {
+		return nil, err
+	}
+	// ledger write-ahead (AD-030 shape): the row is the recovery seed
+	exeEnv := "docker"
+	if err := o.store.PutHandle(store.Handle{
+		ID: h.ID, EnvID: h.EnvID, PGID: h.PGID, Cmd: h.Cmd,
+		State:     store.HandleRunning,
+		ExeEnv:    exeEnv,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		return nil, fmt.Errorf("ledger write (write-ahead): %w", err)
+	}
+	o.auditEvent(id, "tool_call", "container_build async", h.Cmd)
+	// build death hook: same plumbing as exec handles (markHandleDead routes
+	// bld- terminals to image_built/build_failed audit verbs)
+	if ef, isC := bf.(interface {
+		SetHandleDeadHook(func(handleID string, terminal string))
+	}); isC {
+		ef.SetHandleDeadHook(o.markHandleDead)
+	}
+	res := map[string]any{
+		"handle_id": h.ID, "tag": tag, "env": envID, "state": h.State,
+		"note": "async build: progress lands in the capture log (async_read); image_built/build_failed arrive via piggyback",
+	}
+	if warn != "" {
+		res["warning"] = warn
+	}
+	return res, nil
 }
 
 // ListImages returns locally available images (create/build selection basis).
@@ -317,6 +349,7 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 	out := map[string]any{
 		"docker":  envs,           // collection: body name → body facts
 		"default": o.defaultEnv(), // pointer: the name of one body (the workbench)
+		"shells":  o.shellsKey(),  // persistent sessions (AD-031 keyed map style; D-34: shell_list absorbed)
 	}
 	// axis collections: "ssh" always present in P0 (stable schema), a future
 	// axis (k8s/vm) adds its own key when it exists.
@@ -327,6 +360,215 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 		out["ssh"] = map[string]any{}
 	}
 	return out, nil
+}
+
+// shellsKey renders the persistent-session inventory for status (D-34):
+// by-name keyed map, action-relevant facts only (created provenance stays out
+// per the AD-033 shallow/deep split).
+func (o *Orchestrator) shellsKey() map[string]any {
+	out := map[string]any{}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for id, rec := range o.sessions {
+		state := rec.s.Health()
+		if rec.s.Busy() {
+			state = "busy"
+		}
+		out[id] = map[string]any{
+			"state":   state,
+			"env":     rec.s.Env,
+			"dialect": rec.s.Dialect.Name(),
+			"purpose": rec.purpose,
+		}
+	}
+	return out
+}
+
+// AsyncList is the honest "what did I start and is it alive" surface (D-37):
+// ledger rows across all envs + shell session pseudo-rows, docker running
+// rows pulled to daemon truth first (the ledger must not assert a live
+// process's death — nor a dead process's life). Short TTL cache bounds the
+// probe cost when the list is called in bursts.
+func (o *Orchestrator) AsyncList() []map[string]any {
+	out := make([]map[string]any, 0, 8)
+	// session pseudo-rows (shell:<id>) — in-memory registry
+	o.mu.Lock()
+	for id, rec := range o.sessions {
+		state := rec.s.Health()
+		if rec.s.Busy() {
+			state = "busy"
+		}
+		out = append(out, map[string]any{
+			"handle_id": "shell:" + id,
+			"env":       rec.s.Env,
+			"cmd":       rec.purpose,
+			"state":     state,
+			"kind":      "shell",
+			"created":   rec.created.UTC().Format(time.RFC3339),
+		})
+	}
+	o.mu.Unlock()
+
+	rows, err := o.store.ListAllHandles()
+	if err != nil {
+		return out // ledger unavailable: session rows still answer
+	}
+	now := time.Now()
+	for _, h := range rows {
+		row := map[string]any{
+			"handle_id": h.ID, "env": lastSeg(string(h.EnvID)),
+			"cmd": tailStr(h.Cmd, 60), "state": h.State,
+			"exit_reason": h.ExitReason, "created": h.CreatedAt,
+			"backend": h.ExeEnv,
+		}
+		// docker running rows: pull truth before asserting liveness
+		if h.State == "running" && h.ExeEnv == "docker" {
+			if o.pullDockerTruth(&h, now) {
+				row["state"] = h.State
+				row["exit_reason"] = h.ExitReason
+			}
+		}
+		// build rows resurrect-unknown: stale marker (C-4 build exception)
+		if h.State == "running" && strings.HasPrefix(h.ID, "bld-") {
+			row["stale"] = true
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// pullDockerTruth re-probes one running docker exec row (HandleState's
+// pull-truth path, shared shape). Returns true when truth changed the row.
+func (o *Orchestrator) pullDockerTruth(h *store.Handle, now time.Time) bool {
+	o.mu.Lock()
+	cached, ok := o.pullCache[h.ID]
+	o.mu.Unlock()
+	if ok && now.Sub(cached) < 2*time.Second {
+		return false // TTL: burst calls don't multiply probes
+	}
+	updated := false
+	if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+		if wh, ok := mc.(interface {
+			WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
+		}); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			got, err := wh.WaitHandle(ctx, h.ID)
+			cancel()
+			if err == nil && got != nil {
+				if got.State != container.HandleRunning {
+					h.State = "dead"
+					h.ExitReason = fmt.Sprintf("exited(%d)", got.ExitCode)
+					_ = o.store.PutHandle(*h)
+					updated = true
+				}
+			}
+		}
+	}
+	o.mu.Lock()
+	o.pullCache[h.ID] = now
+	o.mu.Unlock()
+	return updated
+}
+
+// AsyncRead reads one async artifact (D-33): shell sessions answer with a
+// snapshot + state aggregation; exec/build ids (grammar-gated, C-1) answer
+// with the capture log tail + ledger state; companion rows answer typed
+// unsupported. Any filesystem touch happens only after grammar validation.
+func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
+	if !store.ValidHandleID(handleID) {
+		return nil, fmt.Errorf("bad_handle: %q is not a known handle id shape (async_list for the inventory)", handleID)
+	}
+	// shell pseudo-handle: session snapshot (non-destructive, C-5)
+	if store.IsShellHandle(handleID) {
+		id := strings.TrimPrefix(handleID, "shell:")
+		o.mu.Lock()
+		rec := o.sessions[id]
+		o.mu.Unlock()
+		if rec == nil {
+			return nil, fmt.Errorf("shell %q not found (status shows the shells key)", id)
+		}
+		state := rec.s.Health()
+		if rec.s.Busy() {
+			state = "busy"
+		}
+		return map[string]any{
+			"handle_id": handleID, "kind": "shell", "env": rec.s.Env,
+			"state": state, "purpose": rec.purpose,
+			"residual": rec.s.Snapshot(),
+			"note":     "residual_read: non-destructive — re-reads are stable until shell_remove",
+		}, nil
+	}
+	h, err := o.store.GetHandle(handleID)
+	if err != nil {
+		return nil, fmt.Errorf("handle %q not found (async_list for the inventory)", handleID)
+	}
+	res := map[string]any{
+		"handle_id": handleID, "state": h.State, "exit_reason": h.ExitReason,
+		"cmd": h.Cmd, "env": lastSeg(string(h.EnvID)), "backend": h.ExeEnv,
+	}
+	// companion rows: no capture plane P1 — typed honest refusal
+	if h.ExeEnv == "companion" {
+		res["output"] = "unsupported"
+		res["note"] = "companion-axis capture lands P1; output goes where your command redirects it"
+		return res, nil
+	}
+	// docker exec/build rows: capture log tail (64KB keep-tail, = blocking cap)
+	path := filepath.Join(o.workHome, ".outputs", handleID+".log")
+	if data, err := os.ReadFile(path); err == nil {
+		res["output"] = clipStr(string(data))
+		if h.State == "running" && strings.HasPrefix(handleID, "bld-") {
+			res["stale"] = true
+		}
+	} else {
+		res["output"] = ""
+		res["output_unavailable"] = "no capture file (pre-capture launch or capture-plane failure)"
+	}
+	return res, nil
+}
+
+// clipStr truncates keeping the tail (same bound as blocking exec output).
+func clipStr(s string) string {
+	const maxOut = 64 * 1024
+	if len(s) <= maxOut {
+		return s
+	}
+	return s[len(s)-maxOut:]
+}
+
+// tailStr truncates keeping the tail for list rows.
+func tailStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// ResurrectBootReapers re-arms the docker-axis reaper for running exec rows
+// after a restart (C-4): the companion L5 reattach's docker twin. Dead rows
+// flip honest terminal state; live rows go back under death-watch. Build
+// rows can't be probed (not a process) — AsyncList marks them stale.
+func (o *Orchestrator) ResurrectBootReapers() int {
+	rows, err := o.store.ListRunningHandles()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, h := range rows {
+		if h.ExeEnv != "docker" || strings.HasPrefix(h.ID, "bld-") {
+			continue // builds are the stale-marked exception; companion has L5
+		}
+		o.mu.Lock()
+		if o.pullCache == nil {
+			o.pullCache = map[string]time.Time{}
+		}
+		o.mu.Unlock()
+		if b, ok := o.backends[lastSeg(string(h.EnvID))].(interface {
+			ReapHandleByID(handleID string) bool
+		}); ok && b.ReapHandleByID(h.ID) {
+			n++
+		}
+	}
+	return n
 }
 
 // HandleState resolves one handle (process_wait surface). Ledger-only is a
@@ -522,6 +764,21 @@ func (o *Orchestrator) auditEvent(id resource.ResourceID, outcome, action, detai
 // row flips to dead (explicit-only transition) + audit event so the death
 // reaches agents via piggyback/status.
 func (o *Orchestrator) markHandleDead(handleID string, terminal string) {
+	// build outcomes carry their own audit verbs (R-04: image_built/build_failed)
+	switch terminal {
+	case "exited(0)":
+		if h, err := o.store.GetHandle(handleID); err == nil && strings.HasPrefix(h.ID, "bld-") {
+			_ = o.store.MarkHandleDead(handleID, terminal)
+			o.auditEvent(h.EnvID, "", "image_built", h.Cmd)
+			return
+		}
+	case "build_failed":
+		if h, err := o.store.GetHandle(handleID); err == nil && strings.HasPrefix(h.ID, "bld-") {
+			_ = o.store.MarkHandleDead(handleID, terminal)
+			o.auditEvent(h.EnvID, "", "build_failed", h.Cmd)
+			return
+		}
+	}
 	if terminal == "" {
 		terminal = "exit_unknown" // the one coercion allowed: absent → unknown, never 0 (D-21)
 	}
@@ -585,6 +842,11 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 
 	id := fmt.Sprintf("sh-%d", time.Now().UnixNano())
 	s := shell.NewSession(id, name, d, func(b []byte) error { _, werr := stdin.Write(b); return werr }, stdout, teardown)
+	// unexpected death (drain exit without userland Close) → audit event →
+	// piggyback delivery (spec D-33 session death awareness)
+	s.OnDeath(func(did string) {
+		o.auditEvent(resource.ResourceID(name), "process_event", "shell session died", did)
+	})
 	o.mu.Lock()
 	if o.sessions == nil {
 		o.sessions = map[string]*sessionRecord{}
@@ -610,7 +872,7 @@ func (o *Orchestrator) ShellExecInSession(ctx context.Context, shellID, cmd stri
 	rec := o.sessions[shellID]
 	o.mu.Unlock()
 	if rec == nil {
-		return nil, fmt.Errorf("shell %q not found (shell_list for the inventory)", shellID)
+		return nil, fmt.Errorf("shell %q not found (status shows the shells key)", shellID)
 	}
 	out, code, err := rec.s.Send(cmd, time.Duration(timeoutSecs)*time.Second)
 	res := map[string]any{

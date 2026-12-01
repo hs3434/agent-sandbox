@@ -1,0 +1,6 @@
+1 HANDLE: 83811c91d22b74f5… state=running
+2 LISTED: state=running rows=1
+3 READ: marker captured
+4 GRAMMAR: bad_handle refused
+5 DEAD: exit_reason=exit_unknown
+T1 E2E OK

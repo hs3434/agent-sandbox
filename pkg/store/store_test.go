@@ -154,3 +154,50 @@ func TestHandleSurvivesReopen(t *testing.T) {
 		t.Fatalf("handle lost across restart: %v %+v", err, got)
 	}
 }
+
+func TestListAllHandles(t *testing.T) {
+	s := newTestStore(t)
+	e1 := resource.NewResourceID("local", resource.TypeExecEnv, "dev-1")
+	e2 := resource.NewResourceID("local", resource.TypeExecEnv, "dev-2")
+	s.PutHandle(Handle{ID: "h-1", EnvID: e1, PGID: 1, State: HandleRunning})
+	s.PutHandle(Handle{ID: "h-2", EnvID: e2, PGID: 2, State: HandleDead, ExitReason: "exited(0)"})
+	all, err := s.ListAllHandles()
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("want 2 rows across envs, got %d", len(all))
+	}
+	if all[0].EnvID == "" {
+		t.Fatalf("EnvID not populated")
+	}
+}
+
+func TestValidHandleID(t *testing.T) {
+	accept := []string{
+		"8f0c1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f", // docker exec id (64 hex)
+		"shell:sh-1732945123000123456",
+		"bld-7k3m2xq9ab",
+	}
+	for _, id := range accept {
+		if !ValidHandleID(id) {
+			t.Errorf("want accept %q", id)
+		}
+	}
+	reject := []string{
+		"", "shell:", "shell:SH-1", "shell:../x", // bad shell grammar
+		"bld-", "bld-UPPER", // bad bld grammar
+		"../../workspace/secret", // path traversal
+		"8f0c",                   // truncated exec id
+		"exe:/etc/passwd",        // other prefix
+		"h-1",                    // legacy test id
+	}
+	for _, id := range reject {
+		if ValidHandleID(id) {
+			t.Errorf("want reject %q", id)
+		}
+	}
+	if !IsShellHandle("shell:sh-1") || IsShellHandle("bld-7k3m2xq9ab") {
+		t.Errorf("IsShellHandle routing wrong")
+	}
+}

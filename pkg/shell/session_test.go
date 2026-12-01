@@ -77,3 +77,50 @@ func TestSendTimeoutKeepsSessionAlive(t *testing.T) {
 		t.Fatal("after timeout the session must not report busy forever — pending must clear")
 	}
 }
+
+// TestSnapshotNonDestructive: re-reads are stable (spec C-5) — a read must
+// never clear the residual buffer (the old Read() semantics are gone).
+func TestSnapshotNonDestructive(t *testing.T) {
+	pr, pw := io.Pipe()
+	sInR, sInW := io.Pipe()
+	s := NewSession("t-snap", "env", PosixDialect{},
+		func(p []byte) error { _, err := sInW.Write(p); return err },
+		pr, func() {})
+	go fakeShell(pw, sInR, "0")
+	_, _, _ = s.Send("echo one", 3*time.Second)
+	s.mu.Lock()
+	s.lines = []string{"residual-a", "residual-b"} // simulate background output
+	s.mu.Unlock()
+	first := s.Snapshot()
+	second := s.Snapshot()
+	if first == "" || first != second {
+		t.Fatalf("snapshot not stable: %q vs %q", first, second)
+	}
+}
+
+// TestDeathHookFiresOnDrainExit: unexpected stream death fires the hook
+// exactly once; explicit Close does not.
+func TestDeathHookFiresOnDrainExit(t *testing.T) {
+	pr, pw := io.Pipe()
+	s := NewSession("t-death", "env", PosixDialect{},
+		func(p []byte) error { return nil },
+		pr, func() {})
+	fired := make(chan string, 2)
+	s.OnDeath(func(id string) { fired <- id })
+	pw.Close() // kill the stream: drain exits with EOF
+	select {
+	case id := <-fired:
+		if id != "t-death" {
+			t.Fatalf("hook id = %s", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("death hook never fired on stream death")
+	}
+	// Close path: no second fire
+	s.Close()
+	select {
+	case <-fired:
+		t.Fatal("Close must not re-fire the death hook")
+	case <-time.After(200 * time.Millisecond):
+	}
+}

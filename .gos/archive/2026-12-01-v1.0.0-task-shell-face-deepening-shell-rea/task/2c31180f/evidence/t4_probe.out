@@ -1,0 +1,8 @@
+1 LAUNCHED: 31879a3025e972ae520a474b697fe53df59adae7ff71a144cdc097873aff452a
+2 KILLED: daemon down mid-exec
+3 SURVIVED RESTART: state=dead
+4 HONEST TERMINAL: dead
+5 PARTIAL OUTPUT: BEFORE_KILL x1 preserved (12 chars)
+6 NO DOUBLE-CAPTURE ✓
+7 BUILD STALE: running + stale:true across restart ✓
+T4 E2E OK

@@ -1,0 +1,7 @@
+1 HANDLE: bld-13c195f46160 warning=None
+2 LISTED: 2 rows, build row present
+3 BUILD LOG: 348 chars, image_built audit ✓
+4 MUTEX: build_in_progress ✓ (second concurrent refused)
+5 SIZE WARNING: >100MB flagged, build unblocked ✓
+6 CONTAINER REMOVE: handle flipped dead (no phantom running) ✓
+T3/T5 E2E OK

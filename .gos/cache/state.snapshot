@@ -1,48 +1,69 @@
 {
   "schema_version": 6,
   "repo_id": "a78c63fbf7c766cd",
-  "level": 3,
-  "current_stage": "VERIFY",
+  "level": 2,
+  "current_stage": "BUILD",
   "completed_stages": [
     "THINK",
-    "PLAN",
-    "BUILD",
-    "REVIEW"
+    "PLAN"
   ],
   "intent": {
-    "summary": "companion Windows finish: prove sandboxd-server windows target on the winbuild host (192.168.90.253) — named pipe transport or honest thin pin (D-20 platform matrix), windows bootstrap/start instruction",
+    "summary": "shell face deepening: shell_read tool (wire Read), session death awareness (drain exit → audit → piggyback), shell_list absorbed into status (AD-033), image_build observability (structured JSON-stream progress, build audit events, tar size warning)",
     "confirmed": true,
     "confirmation": {
       "mode": "headless-auto",
-      "ts": "2026-11-27T07:12:54.577Z"
+      "ts": "2026-11-28T08:55:21.957Z"
     }
   },
   "approvals": {
-    "THINK": "2026-11-27T12:58:26.007Z",
-    "PLAN": "2026-11-27T13:05:51.327Z"
+    "THINK": "2026-11-30T05:48:25.933Z"
   },
-  "spec_path": ".gos/task/052d6ccc/spec.md",
-  "plan_path": ".gos/task/052d6ccc/plan.md",
+  "spec_path": ".gos/task/2c31180f/spec.md",
+  "plan_path": ".gos/task/2c31180f/plan.md",
   "project": false,
   "requirements": [
     {
       "id": "R-01",
-      "text": "companion Windows finish: prove sandboxd-server windows target on the winbuild host (192.168.90.253) — named pipe tra...",
+      "text": "shell face deepening: shell_read tool (wire Read), session death awareness (drain exit → audit → piggyback), shell_li...",
       "phase": null,
-      "level": 3
+      "level": 2
     },
     {
       "id": "R-02",
-      "text": "windows companion parity: sandboxd-server windows/amd64 serves the same protocol surface as linux over loopback TCP + ssh -W, verified live on winbuild",
+      "text": "async_list tool: no args, lists all async handles (docker exec + build + companion), fields handle_id/env/cmd(truncated)/state/exit_reason/created_at; process_wait deleted",
       "phase": null,
-      "status": "active"
+      "level": 2
+    },
+    {
+      "id": "R-03",
+      "text": "async_read(handle_id): docker exec handles return captured output (tail-clipped) + state; build handles return structured build log; shell sessions via shell:<id> pseudo-handle return buffered residual + busy/terminated; companion handles typed output: unsupported",
+      "phase": null,
+      "level": 2
+    },
+    {
+      "id": "R-04",
+      "text": "container_build returns handle (write-ahead into ledger), build log lands host-side; image_built/build_failed audit events",
+      "phase": null,
+      "level": 2
+    },
+    {
+      "id": "R-05",
+      "text": "build context tar >100MB returns warning (actual size, non-blocking)",
+      "phase": null,
+      "level": 2
+    },
+    {
+      "id": "R-06",
+      "text": "session drain exit (not userland Close) → audit event → piggyback delivery; dead session residual output stays readable until shell_remove",
+      "phase": null,
+      "level": 2
     }
   ],
   "decisions": [
     {
-      "id": "D-31",
-      "title": "companion transport: daemon binds 127.0.0.1 auto port in conn.json; sandboxd bridges via ssh -W TCP forward",
-      "rationale": "Loopback+ssh -W keeps auth on ssh+token (D-16), port kernel-assigned. Unix socket forced nc -U bridge, absent on Windows. L4 decoupling kept; nc dep removed.",
+      "id": "D-33",
+      "title": "async_read unified async-artifact reader (exec capture output + build log + shell pseudo-handle, grammar-validated)",
+      "rationale": "ledger handle model unifies async state; one read verb beats two-tool tax; snapshot read non-destructive",
       "birth_phase": "P0",
       "status": "open",
       "anchor": null,
@@ -50,9 +71,39 @@
       "covered_by": null
     },
     {
-      "id": "D-32",
-      "title": "windows process model: Job Objects + Git Bash sh",
-      "rationale": "Job Object is the kernel twin of the process group: kill tree, orphan guard, live probe. Wrapper shell: Git Bash sh.exe. Split = 4 funcs behind build tags.",
+      "id": "D-34",
+      "title": "shell_list deleted, sessions absorbed into status",
+      "rationale": "AD-033 shallow/deep split precedent; single-user no transition ceremony",
+      "birth_phase": "P0",
+      "status": "open",
+      "anchor": null,
+      "covered": false,
+      "covered_by": null
+    },
+    {
+      "id": "D-35",
+      "title": "container_build async: platform-generated bld- handle + host-side log + build audit events",
+      "rationale": "build is a real daemon process, ledger-isomorphic; minute builds cannot survive 60s MCP timeout",
+      "birth_phase": "P0",
+      "status": "open",
+      "anchor": null,
+      "covered": false,
+      "covered_by": null
+    },
+    {
+      "id": "D-36",
+      "title": "build context 100MB soft warning via zero-alloc pre-pass before tar",
+      "rationale": "agent owns .dockerignore declaration; platform warns with facts, never blocks",
+      "birth_phase": "P0",
+      "status": "open",
+      "anchor": null,
+      "covered": false,
+      "covered_by": null
+    },
+    {
+      "id": "D-37",
+      "title": "async_list pure list replaces process_wait point-lookup",
+      "rationale": "no tool lists handle_ids today; forgotten id escapes management; single-digit handles make list cheap",
       "birth_phase": "P0",
       "status": "open",
       "anchor": null,
@@ -63,156 +114,75 @@
   "observable_truths": [
     {
       "id": "T1",
-      "description": "on winbuild: bootstrap writes conn.json (loopback auto port); ssh -W handshake acks; exec_async echo reaches exited(0); kill on running sleep answers killed=true then signaled",
+      "description": "e2e: shell_exec async → async_list lists handle (running) → async_read captures output → kill → dead + exit_reason; no pre-known handle_id needed",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"cat .gos/task/052d6ccc/evidence/winbuild-fullround.txt\"]",
-        "output_excerpt": "winbuild (192.168.90.253, windows 10.0.26200, powershell 5.1, OpenSSH_for_Windows_9.5p2)",
-        "artifact_path": ".gos/task/052d6ccc/evidence/winbuild-fullround.txt",
+        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_list.py && echo T1_E2E_OK=pass\"]",
+        "output_excerpt": "T1_E2E_OK=pass",
+        "artifact_path": ".gos/task/2c31180f/evidence/t1_probe.out",
+        "replay": true
+      }
+    },
+    {
+      "id": "T2",
+      "description": "e2e: shell session timeout → async_read(shell:<id>) = ready + accumulated output, re-read identical (non-destructive); session killed in-container → piggyback shell-died event → residual readable before remove",
+      "verified": true,
+      "evidence": {
+        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_read.py && echo T2_E2E_OK=pass\"]",
+        "output_excerpt": "2 TIMEOUT: exit=124 (want 124)",
+        "artifact_path": ".gos/task/2c31180f/evidence/t2_probe.out",
+        "replay": true
+      }
+    },
+    {
+      "id": "T3",
+      "description": "e2e: container_build returns bld- handle → async_list visible → async_read has Step N/n log + image_built audit; >100MB workdir → size warning before tar, build not blocked; concurrent same-tag build → build_in_progress",
+      "verified": true,
+      "evidence": {
+        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_honesty.py && echo T3_E2E_OK=pass\"]",
+        "output_excerpt": "T3_E2E_OK=pass",
+        "artifact_path": ".gos/task/2c31180f/evidence/t3t5_probe.out",
+        "replay": true
+      }
+    },
+    {
+      "id": "T4",
+      "description": "e2e honesty: SIGKILL sandboxd mid-capture → restart → boot reaper resurrects: dead rows flip honest terminal (no phantom running), live rows stay watched (death still piggybacks), build rows marked stale; async_read returns pre-restart partial output; idempotent replay does not re-capture",
+      "verified": true,
+      "evidence": {
+        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass\"]",
+        "output_excerpt": "T4_E2E_OK=pass",
+        "artifact_path": ".gos/task/2c31180f/evidence/t4_probe.out",
+        "replay": true
+      }
+    },
+    {
+      "id": "T5",
+      "description": "e2e honesty: SIGKILL sandboxd mid-capture → restart → async_list row stays running + stale:true (last-known, no active reconcile); async_read returns pre-restart partial output (host file survived, zero recovery mechanism); idempotent replay does not re-capture",
+      "verified": true,
+      "evidence": {
+        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass\"]",
+        "output_excerpt": "T4_E2E_OK=pass",
+        "artifact_path": ".gos/task/2c31180f/evidence/t4_probe.out",
         "replay": true
       }
     }
   ],
   "gaps": [],
   "activation_source": "headless",
-  "task_head": "052d6cccd9a9fa323c0c1535003dbc410496ca86",
+  "task_head": "2c31180f5b3aab592b99912369ce3b64fd4b4b5d",
+  "changelog_user_summary": "async face unification design: async_list replaces process_wait point-lookup, async_read unifies async artifact reads with capture layer, container_build goes async with ledger handles, shell_list absorbed into status, session death awareness",
   "spec_gate_version": 3,
-  "spec_sha256": "6b209b187abf4435ded392e174bfe7b682dc6f4324bfbd0c17b16760bc394a67",
-  "plan_snapshot": {
-    "tasks": [
-      {
-        "id": "T1a",
-        "covers": [
-          "D-31"
-        ],
-        "files": [
-          "pkg/companion/companion.go",
-          "cmd/sandboxd-server/main.go"
-        ],
-        "wave": 1
-      },
-      {
-        "id": "T1b",
-        "covers": [
-          "D-31"
-        ],
-        "files": [
-          "pkg/remote/companion_client.go",
-          "pkg/protocol/protocol.go"
-        ],
-        "wave": 1
-      },
-      {
-        "id": "T2a",
-        "covers": [
-          "D-32"
-        ],
-        "files": [
-          "pkg/companion/supervisor.go",
-          "pkg/companion/supervisor_test.go",
-          "pkg/companion/proc_unix.go",
-          "pkg/companion/proc_windows.go",
-          "pkg/companion/proctest_unix.go",
-          "pkg/companion/proctest_windows.go",
-          "pkg/companion/companion.go",
-          "pkg/companion/companion_test.go"
-        ],
-        "wave": 1
-      },
-      {
-        "id": "T2b",
-        "covers": [
-          "D-32"
-        ],
-        "files": [
-          "cmd/sandboxd-server/proc_unix.go",
-          "cmd/sandboxd-server/proc_windows.go",
-          "cmd/sandboxd-server/main.go",
-          "go.mod",
-          "go.sum"
-        ],
-        "wave": 1
-      },
-      {
-        "id": "T3a",
-        "covers": [
-          "R-02"
-        ],
-        "files": [
-          ".gos/task/052d6ccc/evidence/winbuild-fullround.txt"
-        ],
-        "wave": 2
-      },
-      {
-        "id": "T3b",
-        "covers": [
-          "D-31"
-        ],
-        "files": [
-          ".gos/task/052d6ccc/evidence/winbuild-fullround.txt"
-        ],
-        "wave": 2
-      },
-      {
-        "id": "T4a",
-        "covers": [
-          "D-31",
-          "D-32"
-        ],
-        "files": [
-          "design/2-architecture/companion-spec.md",
-          "docs/design-spec-v3.md",
-          "CHANGELOG.md"
-        ],
-        "wave": 3
-      },
-      {
-        "id": "T4b",
-        "covers": [
-          "R-02"
-        ],
-        "files": [
-          "CHANGELOG.md",
-          ".gos/task/052d6ccc/delta.md"
-        ],
-        "wave": 3
-      }
-    ],
-    "audit": [],
-    "meta": {
-      "waveValidation": {
-        "ok": true,
-        "waves": 3
-      }
-    }
-  },
-  "checkpoints": [
-    {
-      "stage": "BUILD",
-      "unit": "all-waves (auto at commit)",
-      "done": "T1a,T1b,T2a,T2b,T3a,T3b,T4a,T4b",
-      "remaining": "",
-      "at": "2026-11-27T13:08:43.392Z"
-    }
-  ],
-  "review_findings": [
-    {
-      "severity": "major",
-      "issue": "killProcFamily race: registry pop+CloseHandle outside lookup lock allowed concurrent double-kill double-close",
-      "status": "fixed",
-      "fix": "pop+close under one lock; loser falls to harmless pid fallback"
-    },
-    {
-      "severity": "minor",
-      "issue": "pidAlive no-job fallback can false-positive on recycled pid (windows pid reuse)",
-      "status": "accepted-debt",
-      "fix": "documented; job registry is primary truth; pidfd endgame follow-up"
-    },
-    {
-      "severity": "minor",
-      "issue": "handshake ack written via json.NewEncoder without WriteMessage framing check",
-      "status": "accepted",
-      "fix": "read path enforces the 32MB limit; write is daemon-marshalled small object"
-    }
-  ]
+  "spec_sha256": "c545e40291859972a8e9774fbdf0de5b4d2572e9751a54d6e8bbed30a38c54ec",
+  "semantic": {
+    "allowlist": [
+      "cmd/sandboxd/adapters.go",
+      "internal/mcpserver/server.go",
+      "internal/orchestrator/orchestrator.go",
+      "pkg/container/container_test.go",
+      "pkg/shell/session.go",
+      "pkg/shell/session_test.go",
+      "pkg/store/handleid.go"
+    ]
+  }
 }

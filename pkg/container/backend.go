@@ -11,13 +11,17 @@ package container
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -404,7 +408,14 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 	// /tmp/.sb-exit-$$ (its own pid = the pid we capture below). Shipped via
 	// base64 so cmd's quotes can never break the outer quoting (the heredoc
 	// variant mangled on any cmd containing single quotes — golden-tested).
-	wrap := fmt.Sprintf("#!/bin/sh\n%s\ncode=$?\n"+
+	// payload stdout+stderr divert to /tmp/.sb-out-<pid> (capture source):
+	// docker exec streams carry only the exec's own I/O — the setsid'd child
+	// is detached from the launch exec, so without this in-wrap redirect the
+	// async output is unreachable (root cause of the empty-capture probe).
+	// $$ at wrap-authoring time is literal "$$" in the file → the shell
+	// expands it to the wrap's own pid when the script RUNS — same pid the
+	// exit file uses, so the capture tail knows where to look.
+	wrap := fmt.Sprintf("#!/bin/sh\nexec > /tmp/.sb-out-$$ 2>&1\n%s\ncode=$?\n"+
 		"if [ $code -gt 128 ]; then echo \"sig:$((code-128))\" > /tmp/.sb-exit-$$; "+
 		"else echo \"$code\" > /tmp/.sb-exit-$$; fi\n", cmd)
 	b64 := base64.StdEncoding.EncodeToString([]byte(wrap))
@@ -423,9 +434,9 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 	if err != nil {
 		return nil, fmt.Errorf("exec attach: %w", err)
 	}
-	defer resp.Close()
 	var pidBuf bytes.Buffer
 	_, _ = stdcopy.StdCopy(&pidBuf, &pidBuf, resp.Reader)
+	resp.Close() // launch stream ends when its sh -c exits (one-shot exec)
 	insp, err := b.cli.ContainerExecInspect(ctx, attach.ID)
 	if err != nil {
 		return nil, fmt.Errorf("exec inspect: %w", err)
@@ -441,7 +452,6 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 	// reuse detection. Split AFTER the last ')' : comm may contain spaces
 	// and parentheses (golden-tested).
 	starttime := b.readStarttime(name, innerPid)
-	exitFile := fmt.Sprintf("/tmp/.sb-exit-%d", innerPid)
 	// reaper: batch-probe pattern (D-06 shape, per-handle for the docker
 	// axis today — the companion supervisor generalizes it in T8).
 	h := &Handle{
@@ -452,7 +462,103 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 		Cmd:    cmd,
 		State:  HandleRunning,
 	}
+	// output capture (spec D-33): a dedicated tail -F exec streams the
+	// wrapper's redirect file to the host-side .outputs log. Single reader
+	// per conn (C-3); O_APPEND line-flushed writes (C-8) survive sandboxd
+	// restarts; capture dies with the handle (Risk 1).
+	outputPath := b.outputPath(attach.ID)
+	outFile := fmt.Sprintf("/tmp/.sb-out-%d", innerPid)
+	captureDone := b.captureTail(name, outFile, outputPath)
+	b.reapHandle(h, name, innerPid, starttime, captureDone)
+	return h, nil
+}
+
+// outputPath is the host-side capture file for an async artifact (spec
+// D-33: work_home/.outputs/<id>.log — runtime plane, kept off the workdir
+// asset axis so same-name rebuilds never touch it).
+func (b *Backend) outputPath(handleID string) string {
+	return filepath.Join(b.workHome, ".outputs", handleID+".log")
+}
+
+// captureTail attaches a `tail -F <containerFile>` exec and streams its
+// output into outputPath until the stream ends (tail killed with the handle
+// family / conn close). The wrapper diverts payload stdout+stderr to the
+// container file — exec streams carry only their own I/O, so this is the
+// bridge from container text to the host-side capture plane. Exactly one
+// reader on this conn (C-3). Line-flushed writes (C-8).
+func (b *Backend) captureTail(name, containerFile, outputPath string) <-chan struct{} {
+	done := make(chan struct{})
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		close(done) // no capture plane: honest absence, exec unaffected
+		return done
+	}
+	f, err := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		close(done)
+		return done
+	}
+	tailCfg := container.ExecOptions{
+		Cmd:          []string{"/bin/sh", "-c", fmt.Sprintf("tail -F %s 2>/dev/null", shellQuote(containerFile))},
+		AttachStdout: true,
+		AttachStderr: true,
+	}
 	go func() {
+		defer close(done)
+		defer f.Close()
+		cctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cid, err := b.cli.ContainerExecCreate(cctx, name, tailCfg)
+		if err != nil {
+			return // capture unavailable: honest absence (graceful degradation)
+		}
+		tresp, err := b.cli.ContainerExecAttach(cctx, cid.ID, container.ExecAttachOptions{})
+		if err != nil {
+			return
+		}
+		// tail is not in the child's process group, so Kill's pkill -P misses
+		// it: the stream dies when the container falls (tail exits on EOF) or
+		// the exec conn closes with the handle's reaper path. Bounded by the
+		// container's own lifetime — no leak beyond it (Risk 1 mitigated).
+		// the tail exec stream is docker-multiplexed — demux via StdCopy into
+		// a flush-on-write wrapper (raw Read leaked frame headers; plain
+		// bufio sat unflushed because StdCopy buffers internally and tail -F
+		// never EOFs to trigger its flush)
+		fw := &flushWriter{f: f}
+		_, _ = stdcopy.StdCopy(fw, fw, tresp.Reader)
+		fw.flush()
+	}()
+	return done
+}
+
+// flushWriter writes through to the capture file and flushes immediately —
+// line-granular durability without bufio's buffering contract mismatch with
+// stdcopy (C-8: SIGKILL keeps whole lines).
+type flushWriter struct {
+	f *os.File
+}
+
+func (w *flushWriter) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
+	if n > 0 {
+		_ = w.f.Sync()
+	}
+	return n, err
+}
+
+func (w *flushWriter) flush() { _ = w.f.Sync() }
+
+// reapHandle probes a running handle every 500ms until it dies, then fires
+// the death hook. Shared by ExecAsync and the boot reaper resurrection (C-4):
+// one code path, zero semantic drift. captureDone (nullable) bounds the
+// capture goroutine's lifetime.
+func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime string, captureDone <-chan struct{}) {
+	exitFile := fmt.Sprintf("/tmp/.sb-exit-%d", innerPid)
+	go func() {
+		if captureDone != nil {
+			defer func() {
+				<-captureDone // drain: let capture flush before we report death
+			}()
+		}
 		poll := time.NewTicker(500 * time.Millisecond)
 		defer poll.Stop()
 		probe := fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead; cat %s 2>/dev/null || echo __NOEXIT__",
@@ -508,7 +614,88 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 			return
 		}
 	}()
-	return h, nil
+}
+
+// ReapHandleByID re-arms the death-watch reaper for a running handle after a
+// sandboxd restart (C-4 boot resurrection; L5 reattach's docker twin). The
+// reaper is the same code path as launch-time (reapHandle) — one semantic.
+// Returns false when the handle's identity can't be re-derived (pre-ledger
+// row, container gone): caller keeps the ledger as-is (honest last-known).
+func (b *Backend) ReapHandleByID(handleID string) bool {
+	insp, err := b.cli.ContainerExecInspect(context.Background(), handleID)
+	if err != nil {
+		return false // exec instance gone: docker truth says dead; ledger holds
+	}
+	if !insp.Running {
+		return false // caller's probe path resolves the terminal state
+	}
+	// still running: re-derive the identity anchor for the reaper. The
+	// launch-time pid is recoverable from the wrapper's own traces — but
+	// /proc-anchored starttime needs the pid. Fall back to pid-less watching
+	// via exec-inspect-only probe when the pid can't be recovered.
+	go b.watchExecInspect(handleID)
+	return true
+}
+
+// ReapBuildByTag arms the build-row reaper (C-4): the tagged image
+// appearing = image_built. Builds have no exit code — absence is never a
+// death fact (stale stays honest). Caller (orchestrator boot loop) owns the
+// ledger row and recovers the tag from Cmd.
+func (b *Backend) ReapBuildByTag(handleID, tag string) bool {
+	if tag == "" {
+		return false
+	}
+	go b.watchBuildImage(handleID, tag)
+	return true
+}
+
+// watchBuildImage polls image-inspect for a resurrected build row: the
+// tagged image appearing = image_built. Build rows have no exit code —
+// absence is never a death fact (C-4: stale stays honest).
+func (b *Backend) watchBuildImage(handleID, tag string) {
+	poll := time.NewTicker(3 * time.Second)
+	defer poll.Stop()
+	for range poll.C {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, err := b.cli.ImageInspectWithRaw(ctx, tag)
+		cancel()
+		if err == nil {
+			if b.onHandleDead != nil {
+				b.onHandleDead(handleID, "exited(0)")
+			}
+			return
+		}
+	}
+}
+
+// watchExecInspect polls exec-inspect for a resurrected row (no pid anchor —
+// the process is inside the container and its launch context is gone). Less
+// precise than the pid reaper but honest: only exec-inspect truth flips it.
+func (b *Backend) watchExecInspect(handleID string) {
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
+	for range poll.C {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		insp, err := b.cli.ContainerExecInspect(ctx, handleID)
+		cancel()
+		if err != nil {
+			if isNotFound(err) {
+				// exec instance vanished: container restart/prune — unknown end
+				if b.onHandleDead != nil {
+					b.onHandleDead(handleID, "exit_unknown")
+				}
+				return
+			}
+			continue // transient: not a death fact
+		}
+		if !insp.Running {
+			term := fmt.Sprintf("exited(%d)", insp.ExitCode)
+			if b.onHandleDead != nil {
+				b.onHandleDead(handleID, term)
+			}
+			return
+		}
+	}
 }
 
 // readStarttime reads /proc/<pid>/stat field 22. Empty string = unresolvable
@@ -756,11 +943,42 @@ type BuildOptions struct {
 	Dockerfile string // workdir-relative, default "Dockerfile"
 }
 
-// Build builds an image from a Dockerfile inside the env workdir.
+// buildMu serializes builds per env (C-9): same-tag double build races at
+// the daemon (last-write-wins) and double-buffers the context in memory.
+var buildMu sync.Map // container name -> *sync.Mutex
+
+// contextSize is the zero-alloc size pre-pass (C-7): the warning must fire
+// BEFORE tarDir spends the memory, not after.
+func contextSize(dir string) int64 {
+	var total int64
+	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// randBldID generates the platform-owned build handle id (C-2): never
+// derived from tag/env/dockerfile (agent-controlled) — injection channel.
+func randBldID() string {
+	var b [6]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		return fmt.Sprintf("bld-%d", time.Now().UnixNano())
+	}
+	return "bld-" + hex.EncodeToString(b[:])
+}
+
+// BuildAsync builds an image from a Dockerfile inside the env workdir and
+// returns a ledger handle immediately (spec D-35): the build runs in a
+// background goroutine streaming the daemon's JSON progress to the host-side
+// capture log; terminal state fires image_built/build_failed audit via the
+// same death-hook plumbing as exec handles.
 // Path resolution ⊆ workdir is physics: the daemon only sees the bind-mount.
-func (b *Backend) Build(ctx context.Context, id resource.ResourceID, opts BuildOptions) error {
+func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts BuildOptions) (*Handle, string, error) {
 	if opts.Tag == "" {
-		return fmt.Errorf("tag is required (explicit tags prevent collision)")
+		return nil, "", fmt.Errorf("tag is required (explicit tags prevent collision)")
 	}
 	name := b.containerName(id)
 	dfRel := opts.Dockerfile
@@ -769,28 +987,101 @@ func (b *Backend) Build(ctx context.Context, id resource.ResourceID, opts BuildO
 	}
 	hostDF, err := b.hostPath(name, dfRel)
 	if err != nil {
-		return fmt.Errorf("bad_path: %w", err)
+		return nil, "", fmt.Errorf("bad_path: %w", err)
 	}
 	if _, err := os.Stat(hostDF); err != nil {
-		return fmt.Errorf("dockerfile_missing: %q not found in workdir", dfRel)
+		return nil, "", fmt.Errorf("dockerfile_missing: %q not found in workdir", dfRel)
 	}
+
+	// size pre-pass (C-7/D-36): soft warning BEFORE the memory is spent
+	const maxCtx = 100 << 20 // 100MB
+	warn := ""
+	if n := contextSize(workdirFor(b.workHome, name)); n > maxCtx {
+		warn = fmt.Sprintf("build context is %dMB (> %dMB); consider .dockerignore — tarring will buffer it in daemon memory", n>>20, maxCtx>>20)
+	}
+
+	// per-env build mutex (C-9): second concurrent build = typed refusal
+	muAny, _ := buildMu.LoadOrStore(name, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	if !mu.TryLock() {
+		return nil, warn, fmt.Errorf("build_in_progress: env %q already has a build running (wait for it before rebuilding)", name)
+	}
+
+	h := &Handle{
+		ID:    randBldID(),
+		EnvID: id,
+		PGID:  0, // builds have no killable pid (not a process we can signal)
+		Cmd:   fmt.Sprintf("build %s (dockerfile=%s)", opts.Tag, dfRel),
+		State: HandleRunning,
+	}
+	outputPath := b.outputPath(h.ID)
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		mu.Unlock()
+		return nil, warn, fmt.Errorf("capture plane: %w", err)
+	}
+
 	buildCtx, err := tarDir(workdirFor(b.workHome, name))
 	if err != nil {
-		return fmt.Errorf("build context: %w", err)
+		mu.Unlock()
+		return nil, warn, fmt.Errorf("build context: %w", err)
 	}
-	resp, err := b.cli.ImageBuild(ctx, buildCtx, types.ImageBuildOptions{
-		Tags:       []string{opts.Tag},
-		Dockerfile: filepath.Base(hostDF),
-	})
-	if err != nil {
-		return fmt.Errorf("build_failed: %w", err)
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	if strings.Contains(string(out), "\"error\"") {
-		return fmt.Errorf("build_failed: %s", tail(string(out), 800))
-	}
-	return nil
+	// detached ctx: the build outlives the MCP tool call that started it —
+	// the request-scoped ctx cancels the moment container_build returns
+	// ("context canceled" in the capture log was exactly this).
+	bctx := context.Background()
+	go func() {
+		defer mu.Unlock()
+		f, ferr := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if ferr != nil {
+			if b.onHandleDead != nil {
+				b.onHandleDead(h.ID, "exit_unknown")
+			}
+			return
+		}
+		defer f.Close()
+		resp, berr := b.cli.ImageBuild(bctx, buildCtx, types.ImageBuildOptions{
+			Tags:       []string{opts.Tag},
+			Dockerfile: filepath.Base(hostDF),
+		})
+		if berr != nil {
+			fmt.Fprintf(f, "ERROR: %v\n", berr)
+			if b.onHandleDead != nil {
+				b.onHandleDead(h.ID, "build_failed")
+			}
+			return
+		}
+		defer resp.Body.Close()
+		// structured progress: Docker's JSON message stream ({stream,error,aux})
+		dec := json.NewDecoder(resp.Body)
+		failed := false
+		for {
+			var m map[string]any
+			if err := dec.Decode(&m); err != nil {
+				break // stream end or malformed tail — progress already logged
+			}
+			if ln, ok := m["stream"].(string); ok {
+				fmt.Fprint(f, ln)
+			}
+			if e, ok := m["error"].(string); ok {
+				fmt.Fprintf(f, "ERROR: %s\n", e)
+				failed = true
+			}
+			if aux, ok := m["aux"].(map[string]any); ok {
+				if id, ok := aux["ID"].(string); ok {
+					fmt.Fprintf(f, "IMAGE_ID: %s\n", id)
+				}
+			}
+		}
+		f.Sync()
+		if b.onHandleDead != nil {
+			if failed {
+				b.onHandleDead(h.ID, "build_failed")
+			} else {
+				b.onHandleDead(h.ID, "exited(0)")
+			}
+		}
+	}()
+	return h, warn, nil
 }
 
 // clip truncates output keeping the tail (spec §4.2: 截断留尾).

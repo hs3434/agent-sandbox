@@ -22,8 +22,8 @@ func (s *Server) handlersMap() map[string]func(ctx context.Context, args json.Ra
 		"shell_exec":       s.toolShellExec,
 		"shell_new":        s.toolShellNew,
 		"shell_remove":     s.toolShellRemove,
-		"shell_list":       s.toolShellList,
-		"process_wait":     s.toolProcessWait,
+		"async_list":       s.toolAsyncList,
+		"async_read":       s.toolAsyncRead,
 		"file_read":        s.toolFileRead,
 		"file_write":       s.toolFileWrite,
 		"file_patch":       s.toolFilePatch,
@@ -109,11 +109,12 @@ func (s *Server) toolContainerBuild(ctx context.Context, args json.RawMessage) (
 	if env == "" {
 		return nil, fmt.Errorf("no id given and no default env set")
 	}
-	if err := s.deps.Orch.Build(ctx, env, tag, argStr(args, "dockerfile")); err != nil {
+	res, err := s.deps.Orch.BuildAsync(ctx, env, tag, argStr(args, "dockerfile"))
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"tag": tag, "env": env, "next": "remove + same-name create with this image to swap the body",
-		"_events": s.piggyback(ctx)}, nil
+	res["_events"] = s.piggyback(ctx)
+	return res, nil
 }
 
 func (s *Server) toolContainerImages(ctx context.Context, args json.RawMessage) (any, error) {
@@ -173,33 +174,31 @@ func (s *Server) toolShellRemove(ctx context.Context, args json.RawMessage) (any
 	return map[string]any{"removed": s.deps.Orch.ShellRemove(id), "_events": s.piggyback(ctx)}, nil
 }
 
-func (s *Server) toolShellList(ctx context.Context, args json.RawMessage) (any, error) {
+func (s *Server) toolAsyncList(ctx context.Context, args json.RawMessage) (any, error) {
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
 	}
-	shells := s.deps.Orch.ShellList()
-	return map[string]any{"shells": shells, "count": len(shells)}, nil
+	rows := s.deps.Orch.AsyncList()
+	return map[string]any{"handles": rows, "count": len(rows), "_events": s.piggyback(ctx)}, nil
 }
 
-// ---- file family (foraging) ----
-
-// toolProcessWait resolves an async handle (both axes): ledger row truth —
-// running → state field; dead → terminal state (exited(N)/signaled(N)/
-// exit_unknown). The honest-wait surface for async exec.
-func (s *Server) toolProcessWait(ctx context.Context, args json.RawMessage) (any, error) {
+func (s *Server) toolAsyncRead(ctx context.Context, args json.RawMessage) (any, error) {
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
 	}
 	handleID := argStr(args, "handle_id")
 	if handleID == "" {
-		return nil, fmt.Errorf("handle_id is required")
+		return nil, fmt.Errorf("handle_id is required (async_list for the inventory)")
 	}
-	row, err := s.deps.Orch.HandleState(handleID)
+	res, err := s.deps.Orch.AsyncRead(handleID)
 	if err != nil {
 		return nil, err
 	}
-	return row, nil
+	res["_events"] = s.piggyback(ctx)
+	return res, nil
 }
+
+// ---- file family (foraging) ----
 
 func (s *Server) toolFileRead(ctx context.Context, args json.RawMessage) (any, error) {
 	if s.deps.Orch == nil {

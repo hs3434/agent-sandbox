@@ -25,14 +25,15 @@ type Session struct {
 	write func(data []byte) error // feed the session's stdin
 	close func()                  // tear the process down
 
-	mu       sync.Mutex
-	pending  string        // marker awaiting its END frame
-	count    int           // sends so far (marker uniqueness)
-	lines    []string      // accumulated output of the pending command
-	exitCode int           // exit code from the last completed command
-	done     chan struct{} // closed when the pending command's marker arrived
-	closed   bool
-	state    string // ready | terminated
+	mu        sync.Mutex
+	pending   string        // marker awaiting its END frame
+	count     int           // sends so far (marker uniqueness)
+	lines     []string      // accumulated output of the pending command
+	exitCode  int           // exit code from the last completed command
+	done      chan struct{} // closed when the pending command's marker arrived
+	closed    bool
+	state     string          // ready | terminated
+	deathHook func(id string) // fired once on drain exit (unexpected death, not Close)
 }
 
 // NewSession wires a session to transport-level pipes.
@@ -48,6 +49,25 @@ func NewSession(id, env string, d Dialect, stdin func([]byte) error, stdout io.R
 	}
 	go s.drain(stdout)
 	return s
+}
+
+// OnDeath registers the unexpected-death callback (spec D-33): fires when
+// the drain goroutine exits with the session not explicitly Closed —
+// orchestrator turns this into an audit event so piggyback delivers it.
+// One-shot semantics: the drain exit path guards with closed-before-hook.
+func (s *Session) OnDeath(fn func(id string)) {
+	s.mu.Lock()
+	s.deathHook = fn
+	s.mu.Unlock()
+}
+
+// Snapshot returns the accumulated residual output WITHOUT clearing it
+// (spec C-5: pseudo-handle reads are non-destructive — re-reads are stable,
+// and a timed-out Send's late marker can never steal lines from a read).
+func (s *Session) Snapshot() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.lines, "\n")
 }
 
 var (
@@ -66,6 +86,7 @@ func (s *Session) drain(r io.Reader) {
 		}
 		if err != nil {
 			s.mu.Lock()
+			unexpected := !s.closed // Close() already marked: userland teardown, not death
 			s.state = "terminated"
 			s.closed = true
 			// a pending command ends with whatever we have (process died)
@@ -76,7 +97,11 @@ func (s *Session) drain(r io.Reader) {
 					close(s.done)
 				}
 			}
+			hook := s.deathHook
 			s.mu.Unlock()
+			if unexpected && hook != nil {
+				hook(s.ID) // orchestrator → audit → piggyback (spec D-33)
+			}
 			return
 		}
 	}
@@ -174,14 +199,6 @@ func (s *Session) Send(cmd string, timeout time.Duration) (output string, exitCo
 
 // Read returns output accumulated without a pending command (e.g. from
 // background jobs started inside the session).
-func (s *Session) Read() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := strings.Join(s.lines, "\n")
-	s.lines = nil
-	return out
-}
-
 // Health reports the session's liveness.
 func (s *Session) Health() string {
 	s.mu.Lock()

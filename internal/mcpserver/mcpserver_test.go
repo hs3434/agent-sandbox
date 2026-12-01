@@ -9,15 +9,15 @@ import (
 )
 
 func TestToolFaceComplete(t *testing.T) {
-	// the face: 18 tools / 6 families (spec §4, AD-026/027 + T11 process_wait)
+	// the face: 18 tools / 6 families (spec §4, AD-026/027 + async face unification: shell_list → status, process_wait → async_list)
 	srv := New(Deps{}) // no backend wiring — face audit only
 	got := srv.ToolNames()
 	want := []string{
 		// container family (4)
 		"container_create", "container_remove", "container_build", "container_images",
 		// shell family (4) + process surface (T11)
-		"shell_exec", "shell_new", "shell_remove", "shell_list",
-		"process_wait",
+		"shell_exec", "shell_new", "shell_remove",
+		"async_list", "async_read",
 		// file family (4)
 		"file_read", "file_write", "file_patch", "file_search",
 		// sense family (3)

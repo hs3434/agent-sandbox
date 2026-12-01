@@ -98,3 +98,15 @@
 | 49 | windows companion 全链路：conn.json（回环自动端口）→ ssh -W 握手 → exec_async echo exited(0) → kill running sleep → killed=true + signaled → 幂等重放 existed=true | U+P | winbuild 192.168.90.253 实测（.gos/archive/2026-11-27-v1.0.0-task-companion-windows-finish-prove/task/052d6ccc/evidence/winbuild-fullround.txt）+ 传输重写后 linux e2e 七探针回归全绿 | ✅ |
 
 原"P1 遗留：windows companion（矩阵钉 thin）"已兑现消除——windows/amd64 进支持矩阵（Job Object + Git Bash sh，D-31/D-32）。
+
+## v3.33 补录（task 2c31180f，async face unification）
+
+| # | 场景 | 级别 | 验证 | 状态 |
+|---|---|---|---|---|
+| 50 | async_list 统一观察面：exec/build/shell 三文法句柄一表；`bad_handle` 文法拒绝（C-1）；kill 后翻 dead + exit_reason | P | e2e/async_list.py（5 检查） | ✅ |
+| 51 | async_read 快照读（C-5 non-destructive）：session timeout exit=124 后 ×2 读稳定；容器内杀会话 → piggyback "shell session died"；remove 前残余可读 | P | e2e/async_read.py（5 检查） | ✅ |
+| 52 | build async 全链路（D-35）：`bld-<rand>` 句柄 → async_list 可见 → Step 日志落 capture + image_built 审计；同 env 并发 → `build_in_progress`（C-9）；>100MB 上下文软警告不阻断（D-36） | P | e2e/async_honesty.py（6 检查） | ✅ |
+| 53 | C-4 重启语义：SIGKILL sandboxd → boot reaper 复活 exec 行（诚实终态 + 部分输出幸存 + 不二次捕获）；build 行 stale:true（无探活原语，docker build 是 client-driven——daemon 死即 build 断，tag 永不落地，缺席不是死亡事实） | P | e2e/async_boot.py（7 检查） | ✅ |
+| 54 | T5 容器删除联动（C-6）：remove 后 running exec 翻 dead、无幻影 running、capture 日志保留 | P | e2e/async_honesty.py 第 6 检查 | ✅ |
+
+windows 注记：daemon 必须 session-detach 启动（lessons.json 既有条目）；async 三工具纯 docker/ledger 面，无 windows 专属路径，GOOS=windows 构建绿即覆盖。
