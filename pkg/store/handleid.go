@@ -13,13 +13,14 @@ var (
 	reExecID  = regexp.MustCompile(`^[0-9a-f]{64}$`)     // docker exec instance id
 	reShellID = regexp.MustCompile(`^shell:[0-9a-z-]+$`) // persistent session pseudo-handle (sh-<unixnano>)
 	reBldID   = regexp.MustCompile(`^bld-[0-9a-z]{8,}$`) // platform-generated build handle
+	reCpID    = regexp.MustCompile(`^cp-[0-9]{8,}$`)     // companion-axis async handle
 )
 
-// ValidHandleID reports whether id matches one of the three handle grammars.
+// ValidHandleID reports whether id matches one of the four handle grammars.
 // async_read validates BEFORE any filesystem touch (spec C-1: the id flows
 // into .outputs/<id>.log path construction — agent-supplied input).
 func ValidHandleID(id string) bool {
-	return reExecID.MatchString(id) || reShellID.MatchString(id) || reBldID.MatchString(id)
+	return reExecID.MatchString(id) || reShellID.MatchString(id) || reBldID.MatchString(id) || reCpID.MatchString(id)
 }
 
 // IsShellHandle reports whether id addresses a persistent session.

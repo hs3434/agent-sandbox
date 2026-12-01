@@ -133,6 +133,7 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		// docker rows keep the exec-inspect probe.
 		var resolved bool
 		var running bool
+		var exitCode int
 		if h.ExeEnv == "companion" {
 			if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
 				if wh, ok := mc.(interface {
@@ -144,6 +145,7 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 					if err == nil && got != nil {
 						resolved = true
 						running = got.State == container.HandleRunning
+						exitCode = got.ExitCode
 					}
 				}
 			}
@@ -160,6 +162,7 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 			if err == nil && got != nil {
 				resolved = true
 				running = got.State == container.HandleRunning
+				exitCode = got.ExitCode
 			}
 		}
 		// unresolved (probe failed / companion absent) is NOT a death fact:
@@ -167,8 +170,14 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		// it honestly (fabricating exit_unknown for a maybe-live process is
 		// the exact lie D-21 bans).
 		if resolved && !running {
-			_ = o.store.MarkHandleDead(h.ID, "exit_unknown")
-			o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: handle dead at boot", h.ID+" exit_unknown")
+			// companion truth carries the real exit code (exited(N)/signaled);
+			// only the docker probe's NotFound fallback (-1) is truly unknown
+			term := "exit_unknown"
+			if exitCode >= 0 {
+				term = fmt.Sprintf("exited(%d)", exitCode)
+			}
+			_ = o.store.MarkHandleDead(h.ID, term)
+			o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: handle dead at boot", h.ID+" "+term)
 			continue
 		}
 		// resolved-and-running (or unresolved) docker exec rows: re-arm the

@@ -54,11 +54,14 @@ func New(opts Deps) *Server {
 
 func (s *Server) build() {
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sandboxd", Version: "0.1.0"}, nil)
-	freeForm := func() *jsonschema.Schema {
-		return &jsonschema.Schema{Type: "object"} // additionalProperties default true
-	}
 	add := func(name, desc string) {
-		s.mcp.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: freeForm()},
+		// structured contract (required/enum/types); free-form object is the
+		// fallback for tools without a declared schema
+		schema, ok := toolSchemas[name]
+		if !ok {
+			schema = &jsonschema.Schema{Type: "object"} // additionalProperties default true
+		}
+		s.mcp.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				out, err := s.route(ctx, name, req.Params.Arguments)
 				if err != nil {
@@ -93,8 +96,8 @@ func (s *Server) build() {
 	add("file_search", "Search file contents (substring/regex) or list files by glob under a directory. Args: pattern (required), path (dir), search_type content|files, machine.")
 
 	// —— sense family (read-only observation) ——
-	add("async_list", "List every async artifact: exec handles (state pulled to daemon truth), build handles (stale marker when control-plane restarted), and shell:<id> session pseudo-rows. No args — a forgotten handle_id is recoverable here.")
-	add("async_read", "Read one async artifact: exec/build ids return the capture-log tail + state; shell:<id> returns the session's residual output (residual_read: non-destructive — re-reads stable until shell_remove) + busy/terminated aggregation. Args: handle_id (required — async_list to find it).")
+	add("async_list", "List every async artifact: exec handles (state pulled to daemon truth), companion handles (remote machine async), build handles (stale marker when control-plane restarted), and shell:<id> session pseudo-rows. No args — a forgotten handle_id is recoverable here.")
+	add("async_read", "Read one async artifact: exec/build ids return the capture-log tail + state; companion ids (cp-*) return state aggregation (capture lands P1 — output is typed unsupported); shell:<id> returns the session's residual output (residual_read: non-destructive — re-reads stable until shell_remove) + busy/terminated aggregation. Args: handle_id (required — async_list to find it).")
 	add("status", "Full-body read (always true, platform-computed): all envs with lifecycle/backend, shell sessions (shells key), process handles, capabilities, machines with connection state and mode, default env. Call this first after any wake. No args.")
 	add("events", "Replay body events since after_seq (process death, state transitions, disconnections, self-healing). Args: after_seq (int; 0 = from start).")
 	add("resource_inspect", "Deep inspection of one resource (default: current env). Args: id (optional).")

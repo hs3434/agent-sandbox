@@ -1,0 +1,126 @@
+package mcpserver
+
+import "github.com/google/jsonschema-go/jsonschema"
+
+// toolSchemas gives each tool a structured InputSchema (required/enum/types)
+// so agents get machine-readable contracts instead of free-form objects.
+// additionalProperties stays default-true: prose descriptions remain the
+// human-readable fallback, schemas are the floor not a straitjacket.
+var toolSchemas = map[string]*jsonschema.Schema{
+	"container_create": obj(
+		entry("name", str(), "container name — the asset address"),
+		entry("image", str(), "image name; use container_images to list"),
+		entry("tags", mapS(), "label map"),
+	),
+	"container_remove": obj(
+		entry("id", str(), "resource id"),
+		entry("name", str(), "name resolves to id"),
+		entry("purge", boolS(), "true also deletes the workdir"),
+	),
+	"container_build": obj(
+		entry("tag", str(), "explicit image tag — prevents collision"),
+		entry("dockerfile", str(), "workdir-relative Dockerfile path"),
+		"tag",
+	),
+	"container_images": obj(),
+	"shell_exec": obj(
+		entry("cmd", str(), "command to run"),
+		entry("shell_id", str(), "run inside an existing session"),
+		entry("machine", str(), "target a declared machine"),
+		entry("timeout_seconds", intS(), "blocking budget; 0 = engine default 60s"),
+		entry("async", boolS(), "true returns a handle immediately"),
+		"cmd",
+	),
+	"shell_new": obj(
+		entry("machine", str(), "target machine/env"),
+		entry("purpose", str(), "label shown in async_list"),
+	),
+	"shell_remove": obj(
+		entry("shell_id", str(), "session id from shell_new"),
+		"shell_id",
+	),
+	"async_list": obj(),
+	"async_read": obj(
+		entry("handle_id", str(), "id from async_list: 64-hex exec, cp-* companion, bld-* build, or shell:<id> session"),
+		"handle_id",
+	),
+	"file_read": obj(
+		entry("path", str(), "file path (workdir-relative or container-namespace)"),
+		entry("machine", str(), "target machine"),
+		entry("offset", intS(), "1-indexed line to start from"),
+		entry("limit", intS(), "max lines"),
+		"path",
+	),
+	"file_write": obj(
+		entry("path", str(), "file path"),
+		entry("content", str(), "full file content (normalized to UTF-8 LF)"),
+		entry("machine", str(), "target machine"),
+		"path", "content",
+	),
+	"file_patch": obj(
+		entry("path", str(), "file path"),
+		entry("old_string", str(), "exact text to find"),
+		entry("new_string", str(), "replacement text"),
+		entry("replace_all", boolS(), "replace every occurrence"),
+		"path", "old_string", "new_string",
+	),
+	"file_search": obj(
+		entry("pattern", str(), "substring or regex"),
+		entry("path", str(), "directory to search"),
+		entry("search_type", enum("content", "files"), "content (default) or file-name search"),
+		entry("file_glob", str(), "filename filter for content search"),
+		entry("output_mode", enum("content", "files_only", "count"), "result shape for content search"),
+		entry("limit", intS(), "max matches (default 50)"),
+		entry("offset", intS(), "skip first N"),
+		entry("context", intS(), "context lines around matches"),
+		entry("timeout_seconds", intS(), "per-command budget, ceiling 300s"),
+		entry("machine", str(), "target machine"),
+		"pattern",
+	),
+	"status": obj(),
+	"events": obj(
+		entry("after_seq", intS(), "cursor from the previous call; 0 = from start"),
+	),
+	"resource_inspect": obj(
+		entry("id", str(), "resource id"),
+		entry("name", str(), "name resolves to id"),
+	),
+	"state_get": obj(),
+	"state_put": obj(
+		entry("doc", mapS(), "the whole memory document"),
+		"doc",
+	),
+}
+
+// obj builds an object schema: entries in order, then required names.
+func obj(entries ...any) *jsonschema.Schema {
+	props := map[string]*jsonschema.Schema{}
+	var required []string
+	for i := 0; i < len(entries); i++ {
+		switch v := entries[i].(type) {
+		case [2]any: // entry() result: name+schema
+			props[v[0].(string)] = v[1].(*jsonschema.Schema)
+		case string: // required name
+			required = append(required, v)
+		}
+	}
+	return &jsonschema.Schema{Type: "object", Properties: props, Required: required}
+}
+
+// entry is [2]any{name, schema} with the description attached.
+func entry(name string, s *jsonschema.Schema, desc string) [2]any {
+	s.Description = desc
+	return [2]any{name, s}
+}
+
+func str() *jsonschema.Schema   { return &jsonschema.Schema{Type: "string"} }
+func boolS() *jsonschema.Schema { return &jsonschema.Schema{Type: "boolean"} }
+func intS() *jsonschema.Schema  { return &jsonschema.Schema{Type: "integer"} }
+func mapS() *jsonschema.Schema  { return &jsonschema.Schema{Type: "object"} }
+func enum(vals ...string) *jsonschema.Schema {
+	e := make([]any, len(vals))
+	for i, v := range vals {
+		e[i] = v
+	}
+	return &jsonschema.Schema{Type: "string", Enum: e}
+}
