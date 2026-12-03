@@ -2,10 +2,11 @@
   "schema_version": 6,
   "repo_id": "a78c63fbf7c766cd",
   "level": 2,
-  "current_stage": "BUILD",
+  "current_stage": "VERIFY",
   "completed_stages": [
     "THINK",
-    "PLAN"
+    "PLAN",
+    "VERIFY"
   ],
   "intent": {
     "summary": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real output via file.read RPC; async_kill tool (grammar-dispatched disposal: docker Kill / companion kill RPC / typed refusal for build+shell); output retention sweep — age-based cleanup of capture files on both axes",
