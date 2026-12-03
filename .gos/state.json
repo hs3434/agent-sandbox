@@ -17,10 +17,11 @@
     }
   },
   "approvals": {
-    "THINK": "2026-12-03T08:52:39.809Z"
+    "THINK": "2026-12-03T08:52:39.809Z",
+    "ARCHIVE": "2026-12-03T10:18:06.273Z"
   },
-  "spec_path": ".gos/task/472d263d/spec.md",
-  "plan_path": ".gos/task/472d263d/plan.md",
+  "spec_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/spec.md",
+  "plan_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/plan.md",
   "project": false,
   "requirements": [
     {
@@ -72,7 +73,7 @@
       "evidence": {
         "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
         "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
@@ -83,7 +84,7 @@
       "evidence": {
         "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
         "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
@@ -94,7 +95,7 @@
       "evidence": {
         "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
         "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
@@ -105,7 +106,7 @@
       "evidence": {
         "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
         "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
@@ -116,7 +117,7 @@
       "evidence": {
         "command": "[\"python3\",\"/tmp/opencode/e2e/win_capture_kill.py\"]",
         "output_excerpt": "PASS_COUNT=9 FAIL_COUNT=0",
-        "artifact_path": ".gos/task/472d263d/evidence/winbuild-round.txt",
+        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/winbuild-round.txt",
         "replay": true
       }
     }
@@ -124,36 +125,8 @@
   "gaps": [],
   "activation_source": "headless",
   "task_head": "472d263d5ad38bd2b94cec3619bccdc11bd5282f",
-  "checkpoints": [
-    {
-      "stage": "THINK",
-      "unit": "area-capture-retention",
-      "done": "D-38 decided (24h age sweep)",
-      "remaining": "areas: async_read read-shape, async_kill grammar table, capture opt-in/default",
-      "at": "2026-12-03T07:41:43.437Z"
-    },
-    {
-      "stage": "THINK",
-      "unit": "area-capture-read-shape",
-      "done": "D-39 decided (server-side tail-read RPC)",
-      "remaining": "areas: async_kill grammar table, capture opt-in/default",
-      "at": "2026-12-03T07:44:49.917Z"
-    },
-    {
-      "stage": "THINK",
-      "unit": "area-kill-grammar",
-      "done": "D-40 decided (strict dispatch + typed refusals)",
-      "remaining": "area: capture opt-in/default",
-      "at": "2026-12-03T08:01:02.048Z"
-    },
-    {
-      "stage": "THINK",
-      "unit": "area-capture-default",
-      "done": "D-41 decided (capture on by default, no opt-out)",
-      "remaining": "spec compile + red team 3 rounds + approval",
-      "at": "2026-12-03T08:20:38.059Z"
-    }
-  ],
+  "checkpoints": [],
   "spec_gate_version": 3,
-  "spec_sha256": "654c48dddfcf32b7ab25a4832ca736530c2ad98a675f1bf3ac70f5825a4fa7b0"
+  "spec_sha256": "654c48dddfcf32b7ab25a4832ca736530c2ad98a675f1bf3ac70f5825a4fa7b0",
+  "completed_at": "2026-12-03T10:18:07.362Z"
 }
