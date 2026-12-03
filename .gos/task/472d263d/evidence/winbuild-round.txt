@@ -1,0 +1,12 @@
+[PASS] T5-1 companion async launch {'_events': [{'action': 'async_kill refused', 'outcome': 'ok', 'resource_id': 'async:cp-99999999999999'}, {'action': 'async_kill refused', 'outcome': 
+[PASS] T5-1 capture read returns real output 'win-capture-line-1\nwin-capture-line-2\n'
+[PASS] T5-2 repeat read stable 
+[PASS] T5-3 pre-kill row is running running
+[PASS] T5-3 companion kill accepted {"_events":[{"action":"async_kill","outcome":"ok","resource_id":"async:cp-1796293002412621300"}],"handle_id":"cp-1796293002412621300","killed":true,"n
+[PASS] T5-3 killed handle terminal + signaled (no exit_unknown race) state=dead exit=signaled
+[PASS] T5-3b unknown cp-* typed not_found {"jsonrpc": "2.0", "id": 909, "error": {"code": 0, "message": "not_found: no ledger row for \"cp-99999999999999\" (async
+[PASS] T5-4 async_list rows carry capture field [{"backend": "companion", "capture": true, "cmd": "echo win-capture-line-1; echo win-capture-line-2", "created": "2026-12-03T10:05:09Z", "env": "win", "exit_reason": "exited(0)", "handle_id": "cp-1796
+[PASS] T5-1b zero-byte capture noted {'_events': [{'action': 'handle dead', 'outcome': 'ok', 'resource_id': ''}], 'backend': 'companion', 'cmd': 'true', 'env': 'win', 'exit_reason': 'exited(0)', 'handle_id': 'cp-1796293004448244500', 'no
+
+PASS_COUNT=9 FAIL_COUNT=0
+T-5 WINBUILD TRUTHS HOLD (capture/tail/kill/signaled/not_found/capture-field)

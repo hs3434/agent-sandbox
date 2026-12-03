@@ -110,3 +110,18 @@
 | 54 | T5 容器删除联动（C-6）：remove 后 running exec 翻 dead、无幻影 running、capture 日志保留 | P | e2e/async_honesty.py 第 6 检查 | ✅ |
 
 windows 注记：daemon 必须 session-detach 启动（lessons.json 既有条目）；async 三工具纯 docker/ledger 面，无 windows 专属路径，GOOS=windows 构建绿即覆盖。
+
+## v3.34 补录（task 472d263d，companion capture + async_kill + retention）
+
+| # | Truth | 类型 | Evidence | 状态 |
+|---|---|---|---|---|
+| 55 | T-1 捕获面：async 输出型任务零重定向 → async_read 返回真实输出（64KB tail 裁剪）；零字节捕获 `output:""`+`note:zero bytes captured`（区分"没输出"vs"没捕获"） | P | e2e/capture_kill.py（docker 轴）+ winbuild-round.txt（伴生轴） | ✅ |
+| 56 | T-2 读稳定性：同句柄重复 async_read 内容一致；运行中读 → 部分输出可见（进度轮询形状） | P | e2e/capture_kill.py 第 5-7 检查 + winbuild T5-2 | ✅ |
+| 57 | T-3 async_kill 严格分派（D-40）：docker 实杀翻 dead；shell:* → use shell_remove；bld-* → build is not a process；bad_handle 文法拒绝；未知 64hex/cp-* → typed not_found（GC 行不裸抛）；重复 kill → already_dead 幂等；全分支 tool_call 审计 | P | e2e/capture_kill.py 第 8-15 检查 | ✅ |
+| 58 | T-3 signaled 无竞态（R2-7 mark-before-kill）：windows 真机伴生 kill → 死亡事件 `signaled`（Job Object 终止不留 wrapper 痕迹，mark 必须先于信号且覆盖 pgid 寻址路径） | P | winbuild-round.txt T5-3（exit=signaled） | ✅ |
+| 59 | T-4 retention 清扫（D-38/C-14）：mtime 过窗捕获文件 boot sweep 删除；running 句柄文件豁免（零输出长任务保留未来输出）；过期后 async_read 诚实降级 output_unavailable；负值配置 Validate 拒启 | P | e2e/capture_kill.py 第 16-19 检查 + pkg/companion 单测（sweep 豁免/负窗回落） | ✅ |
+| 60 | T-5 winbuild 真机全链路：伴生轴捕获 + file.tail（containment 白名单）+ async_kill(cp-*) + async_list capture 字段 + 零字节 note，GOOS=windows 双二进制交叉编译 | P | .gos/task/472d263d/evidence/winbuild-round.txt（9 检查全绿） | ✅ |
+| 61 | file.tail 服务端钳制（R1-14/C-15）：max_bytes 负/0/超 64KB 拒绝；尾部读 ≤max_bytes；路径 Clean+procs 容器内+精确文件名形状；../ 逃逸拒绝 | P | pkg/companion/filesvc_test.go TestCaptureTailFileClampAndErrors | ✅ |
+| 62 | 四探针回归（async_list/read/honesty/boot）exit 0 ×2 复跑稳定 | P | /tmp/opencode/e2e/regress_*.log | ✅ |
+
+windows 注记更新：伴生 server 须 schtasks 会话分离启动（WMI Start-Process 子进程随 ssh 会话退出；schtasks 任务会话独立存活——lessons 增补）。

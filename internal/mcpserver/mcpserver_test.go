@@ -17,7 +17,7 @@ func TestToolFaceComplete(t *testing.T) {
 		"container_create", "container_remove", "container_build", "container_images",
 		// shell family (4) + process surface (T11)
 		"shell_exec", "shell_new", "shell_remove",
-		"async_list", "async_read",
+		"async_list", "async_read", "async_kill",
 		// file family (4)
 		"file_read", "file_write", "file_patch", "file_search",
 		// sense family (3)

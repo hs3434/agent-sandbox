@@ -24,6 +24,7 @@ func (s *Server) handlersMap() map[string]func(ctx context.Context, args json.Ra
 		"shell_remove":     s.toolShellRemove,
 		"async_list":       s.toolAsyncList,
 		"async_read":       s.toolAsyncRead,
+		"async_kill":       s.toolAsyncKill,
 		"file_read":        s.toolFileRead,
 		"file_write":       s.toolFileWrite,
 		"file_patch":       s.toolFilePatch,
@@ -191,6 +192,22 @@ func (s *Server) toolAsyncRead(ctx context.Context, args json.RawMessage) (any, 
 		return nil, fmt.Errorf("handle_id is required (async_list for the inventory)")
 	}
 	res, err := s.deps.Orch.AsyncRead(handleID)
+	if err != nil {
+		return nil, err
+	}
+	res["_events"] = s.piggyback(ctx)
+	return res, nil
+}
+
+func (s *Server) toolAsyncKill(ctx context.Context, args json.RawMessage) (any, error) {
+	if s.deps.Orch == nil {
+		return nil, s.backendUnavailable()
+	}
+	handleID := argStr(args, "handle_id")
+	if handleID == "" {
+		return nil, fmt.Errorf("handle_id is required (async_list for the inventory)")
+	}
+	res, err := s.deps.Orch.AsyncKill(ctx, handleID)
 	if err != nil {
 		return nil, err
 	}

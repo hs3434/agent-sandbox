@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 
@@ -33,8 +34,14 @@ func requestShutdown() { requestShutdownHook() }
 // forkAsyncChild starts the wrapper shell detached (D-32): windows has no
 // setsid/process groups — the child is plain, and postForkChild wraps it in
 // a Job Object (kill tree + orphan guard live there).
-func forkAsyncChild(shell string, wrapped string) (*exec.Cmd, error) {
+func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
 	pc := exec.Command(shell, "-c", wrapped)
+	if stdout != nil {
+		// capture plane (D-41): same contract as the unix twin — per-launch
+		// pipe into the disk drain, C-11 read-to-EOF semantics.
+		pc.Stdout = stdout
+		pc.Stderr = stderr
+	}
 	if err := pc.Start(); err != nil {
 		return nil, err
 	}

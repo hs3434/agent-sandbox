@@ -305,3 +305,58 @@ func pid2fix(t *testing.T, s *Supervisor) string {
 	}
 	return ""
 }
+
+func TestCaptureSweepExemptRunning(t *testing.T) {
+	// task 472d263d D-38/C-14: expired capture files die, running handles'
+	// files survive — zero-output long jobs keep their future output.
+	dir := t.TempDir()
+	s, err := NewSupervisor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, "out-cp-old.log")
+	live := filepath.Join(dir, "out-cp-live.log")
+	if err := os.WriteFile(old, []byte("stale output"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(live, []byte("job output"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	// register one running row owning cp-live (no real process: state field
+	// is what the sweep reads)
+	s.mu.Lock()
+	s.procs["cp-live"] = &Proc{HandleID: "cp-live", PGID: 999001, State: ProcRunning, Cmd: "sleep 90000"}
+	s.mu.Unlock()
+	s.SetCaptureRetentionHours(24)
+	s.gcTerminal() // direct call: deterministic, no reaper loop
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("expired capture must be swept: stat err=%v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("running handle's capture must be exempt (C-14): %v", err)
+	}
+	if got := s.SweptCaptures(); got != 1 {
+		t.Fatalf("SweptCaptures = %d, want 1 (C-13 audit counter)", got)
+	}
+}
+
+func TestCaptureSweepNegativeWindowFallsBack(t *testing.T) {
+	// D-38/R2-10 guard-in-depth: config.Validate rejects negatives, but a
+	// bare-value server must never interpret ≤0 as "sweep everything now".
+	dir := t.TempDir()
+	s, _ := NewSupervisor(dir)
+	old := filepath.Join(dir, "out-cp-x.log")
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(old, stale, stale)
+	s.SetCaptureRetentionHours(-5) // refused internally
+	if got := s.SweptCaptures(); got != 0 {
+		t.Fatalf("negative window must keep the default (file still young enough): swept=%d", got)
+	}
+}

@@ -19,6 +19,7 @@ type OrchestratorFace interface {
 	ShellRemove(shellID string) bool
 	AsyncList() []map[string]any
 	AsyncRead(handleID string) (map[string]any, error)
+	AsyncKill(ctx context.Context, handleID string) (map[string]any, error)
 	FileRead(ctx context.Context, machine, path string) (string, error)
 	FileWrite(ctx context.Context, machine, path, content string) error
 	FilePatch(ctx context.Context, machine, path, oldS, newS string, all bool) (int, error)

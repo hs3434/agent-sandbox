@@ -51,6 +51,8 @@ type CompanionClient struct {
 	eventsOnce sync.Once
 	stopEvents chan struct{}
 
+	captureRetentionHours int // D-38 sweep window, delivered via handshake (R3-1)
+
 	pendingMu sync.Mutex
 	pending   map[string]chan callResult // request-id → reply slot (pump-read mode)
 	pumpArmed bool
@@ -64,6 +66,14 @@ type callResult struct {
 // NewCompanionClient binds a client to one declared machine.
 func (b *Backend) NewCompanionClient(machine, ownerID string) *CompanionClient {
 	return &CompanionClient{backend: b, machine: machine, ownerID: ownerID, state: "disconnected", stopEvents: make(chan struct{}), pending: map[string]chan callResult{}}
+}
+
+// SetCaptureRetentionHours arms the handshake-delivered sweep window (D-38).
+// Must be called before the first dial; later dials pick it up too.
+func (c *CompanionClient) SetCaptureRetentionHours(hours int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.captureRetentionHours = hours
 }
 
 // State exposes the L2 vocabulary (§4.3 status reads this).
@@ -159,6 +169,9 @@ func (c *CompanionClient) dialConn(ctx context.Context, conn *companion.Conn) (n
 		OS:           hostOSForMatrix(st.target.OSType),
 		Arch:         runtime.GOARCH, // truthful matrix field (D-20)
 		OwnerID:      c.ownerID,
+		// D-38 knob delivery (R3-1): the server has no config file — the
+		// capture sweep window rides the handshake on every dial.
+		CaptureRetentionHours: c.captureRetentionHours,
 	}
 	if err := protocol.WriteHandshake(pc, hs); err != nil {
 		pc.Close()
@@ -486,6 +499,23 @@ func (c *CompanionClient) FileReadViaProtocol(ctx context.Context, path string) 
 	}
 	durable, _ := res["durable"].(bool)
 	return string(file.DecodeText(raw)), durable, nil
+}
+
+// FileTailViaProtocol reads the last ≤maxBytes bytes of a capture file
+// through the companion (task 472d263d, D-39): bounded tail for the
+// async_read capture branch. The server clamps max_bytes and enforces the
+// procs/out-*.log containment whitelist (C-15) — this side just sends.
+func (c *CompanionClient) FileTailViaProtocol(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	res, err := c.Call(ctx, "file.tail", map[string]any{"path": path, "max_bytes": maxBytes})
+	if err != nil {
+		return nil, err
+	}
+	b64, _ := res["b64"].(string)
+	raw, derr := base64.StdEncoding.DecodeString(b64)
+	if derr != nil {
+		return nil, fmt.Errorf("file.tail: b64 decode: %w", derr)
+	}
+	return raw, nil
 }
 
 // FileWriteViaProtocol writes through the companion (normalized on arrival

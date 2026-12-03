@@ -30,6 +30,10 @@ const ProcTableCap = 256
 // short enough that a long-lived daemon stays bounded.
 const RetentionWindow = 10 * time.Minute
 
+// DefaultCaptureRetentionHours is the capture sweep window when the
+// handshake carries no value (bare manual server start, task 472d263d D-38).
+const DefaultCaptureRetentionHours = 24
+
 // Proc is one supervised process row (disk-backed format, D-23: the table
 // survives companion restarts — every field round-trips through JSON).
 type Proc struct {
@@ -66,7 +70,12 @@ type Supervisor struct {
 	exitFileFor func(handleID string) string // wrapper exit file path (nil = no wrapper)
 	ttl         time.Duration
 	ttlFire     func(why string)
-	lastConnAt  time.Time
+
+	// capture sweep (task 472d263d, D-38/R3-1): window arrives via the
+	// handshake (the server keeps no config file); 0 = default 24h.
+	captureRetentionHours int
+	sweptCount            int64 // lifetime deleted-capture counter (audit piggyback)
+	lastConnAt            time.Time
 }
 
 // NewSupervisor opens (or re-scans) the disk-backed table under dir.
@@ -79,7 +88,7 @@ func NewSupervisor(dir string) (*Supervisor, error) {
 	}
 	sLoopDone := make(chan struct{})
 	close(sLoopDone) // "not started" state: Stop() join returns immediately
-	s := &Supervisor{procs: map[string]*Proc{}, killMarks: map[string]bool{}, dir: dir, stop: make(chan struct{}), loopDone: sLoopDone}
+	s := &Supervisor{procs: map[string]*Proc{}, killMarks: map[string]bool{}, dir: dir, stop: make(chan struct{}), loopDone: sLoopDone, captureRetentionHours: DefaultCaptureRetentionHours}
 	s.exitFileFor = s.ExitFilePath
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
@@ -134,7 +143,13 @@ func (s *Supervisor) NoteConn() {
 }
 
 // gcTerminal deletes terminal rows older than the retention window (bounded
-// memory + disk for a long-lived daemon; D-24's other half).
+// memory + disk for a long-lived daemon; D-24's other half) and sweeps
+// expired capture files (task 472d263d, D-38): procs/out-*.log older than
+// the handshake-delivered window. C-14: files of running handles are
+// exempt — a zero-output long job must not lose its (future) output, and
+// Windows can't unlink an open file anyway (silent no-op = unbounded
+// growth). C-13: the sweep count piggybacks to the daemon for audit via
+// SweptCaptures().
 func (s *Supervisor) gcTerminal() {
 	cutoff := time.Now().Add(-RetentionWindow)
 	s.mu.Lock()
@@ -151,11 +166,71 @@ func (s *Supervisor) gcTerminal() {
 		delete(s.procs, id)
 		delete(s.killMarks, id) // m4: prune kill intent with the row
 	}
+	// capture sweep (D-38): window = handshake hours (0 → default), age =
+	// mtime, running handles exempt (C-14).
+	retention := s.captureRetentionHours
+	if retention <= 0 {
+		retention = DefaultCaptureRetentionHours
+	}
+	capCutoff := time.Now().Add(-time.Duration(retention) * time.Hour)
+	running := map[string]bool{}
+	for id, p := range s.procs {
+		if p.State == ProcRunning {
+			running[id] = true
+		}
+	}
+	var capDoomed []string
+	entries, _ := os.ReadDir(s.dir)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "out-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		handleID := strings.TrimSuffix(strings.TrimPrefix(name, "out-"), ".log")
+		if running[handleID] {
+			continue // C-14: live handle keeps its capture
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if fi.ModTime().Before(capCutoff) {
+			capDoomed = append(capDoomed, name)
+		}
+	}
 	s.mu.Unlock()
 	for _, id := range doomed {
 		_ = os.Remove(filepath.Join(s.dir, id+".json"))
 		_ = os.Remove(filepath.Join(s.dir, "exit-"+id)) // wrapper file too
 	}
+	for _, name := range capDoomed {
+		if os.Remove(filepath.Join(s.dir, name)) == nil {
+			s.mu.Lock()
+			s.sweptCount++
+			s.mu.Unlock()
+		}
+	}
+}
+
+// SetCaptureRetentionHours installs the handshake-delivered sweep window
+// (task 472d263d, D-38/R3-1). Called per connection accept — the next gc
+// tick picks it up. ≤0 keeps the default.
+func (s *Supervisor) SetCaptureRetentionHours(hours int) {
+	if hours <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.captureRetentionHours = hours
+	s.mu.Unlock()
+}
+
+// SweptCaptures returns the lifetime deleted-capture count (C-13: the
+// daemon reads this to land the capture_sweep audit line — the companion
+// has no audit bus of its own).
+func (s *Supervisor) SweptCaptures() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sweptCount
 }
 
 // ttlCheckTick is the reaper-loop entry (exported state guarded here).
@@ -326,9 +401,20 @@ func (s *Supervisor) KillByPgid(pgid int) error {
 // itself (recorded at ExecAsync); pgids ≤ 1 are refused outright. A full
 // starttime comparison lands with the pidfd endgame (D-05) — today the
 // fork-origin invariant is the guard.
+//
+// mark-before-kill lives HERE (task 472d263d, R2-7), not in the RPC
+// handler: every kill path (handle- and pgid-addressed) must mark before
+// the signal — SIGKILL-equivalent termination leaves no wrapper trace, so
+// the reaper resolves the row from the kill-intent marker; a mark that
+// lands after the signal loses the race against the 500ms tick and the
+// death event lies exit_unknown. The handler's ClearKilledByUs on error
+// keeps a failed kill from mislabeling a later natural death.
 func (s *Supervisor) Kill(handleID string) error {
 	s.mu.Lock()
 	p, ok := s.procs[handleID]
+	if ok {
+		s.killMarks[handleID] = true // mark-before-kill (R2-7)
+	}
 	s.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("handle %q unknown", handleID)
@@ -407,6 +493,15 @@ func (s *Supervisor) reapBatch() {
 func (s *Supervisor) MarkKilledByUs(handleID string) {
 	s.mu.Lock()
 	s.killMarks[handleID] = true
+	s.mu.Unlock()
+}
+
+// ClearKilledByUs retracts a kill-intent mark whose kill failed (task
+// 472d263d mark-before-kill): without this, a failed kill leaves the mark
+// up and a later natural death is misattributed as signaled-by-us.
+func (s *Supervisor) ClearKilledByUs(handleID string) {
+	s.mu.Lock()
+	delete(s.killMarks, handleID)
 	s.mu.Unlock()
 }
 

@@ -137,6 +137,19 @@ func (m *remoteMachine) ExecAsync(ctx context.Context, id resource.ResourceID, c
 	}, nil
 }
 
+// FileTail reads a capture-plane file tail through the companion (task
+// 472d263d, D-39 — async_read's companion branch consumer). Path is the
+// server-side whitelist key (procs/out-<handle>.log); the server clamps
+// and contains (C-15) — this side never widens it.
+func (m *remoteMachine) FileTail(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	if m.cc == nil {
+		return nil, fmt.Errorf("machine %q: tail needs a companion channel", m.name)
+	}
+	ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return m.cc.FileTailViaProtocol(ctx2, path, maxBytes)
+}
+
 // Kill routes a group kill through the companion (asyncExecFace's second
 // member); the supervisor refuses wrong-identity kills (D-05's twin).
 func (m *remoteMachine) Kill(ctx context.Context, id resource.ResourceID, pid int) error {
@@ -300,6 +313,10 @@ func (a orchestratorFaceAdapter) AsyncList() []map[string]any {
 
 func (a orchestratorFaceAdapter) AsyncRead(handleID string) (map[string]any, error) {
 	return a.o.AsyncRead(handleID)
+}
+
+func (a orchestratorFaceAdapter) AsyncKill(ctx context.Context, handleID string) (map[string]any, error) {
+	return a.o.AsyncKill(ctx, handleID)
 }
 
 func (a orchestratorFaceAdapter) ListImages(ctx context.Context) ([]string, error) {

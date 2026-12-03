@@ -48,6 +48,11 @@ type Handshake struct {
 	OS           string `json:"os"`
 	Arch         string `json:"arch"`
 	OwnerID      string `json:"owner_id"`
+	// CaptureRetentionHours is the daemon's capture sweep window (task
+	// 472d263d, D-38/R3-1): the retention knob's delivery path to the
+	// companion axis (the server keeps no config of its own). 0 = server
+	// default (24h).
+	CaptureRetentionHours int `json:"capture_retention_hours,omitempty"`
 }
 
 // Request is one protocol call.

@@ -1,6 +1,8 @@
 package companion
 
 import (
+	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,4 +55,47 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestCaptureTailFileClampAndErrors(t *testing.T) {
+	// task 472d263d D-39/R1-14: server-side boundary clamp — the RPC entry
+	// trusts no caller.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "out-cp-1.log")
+	if err := os.WriteFile(p, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CaptureTailFile(p, 0); err == nil {
+		t.Fatal("max_bytes=0 must be refused")
+	}
+	if _, err := CaptureTailFile(p, -1); err == nil {
+		t.Fatal("negative max_bytes must be refused")
+	}
+	if _, err := CaptureTailFile(p, 64*1024+1); err == nil {
+		t.Fatal("over-cap max_bytes must be refused")
+	}
+	got, err := CaptureTailFile(p, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(got)
+	if string(raw) != "6789" {
+		t.Fatalf("tail read = %q, want 6789", raw)
+	}
+	if _, err := CaptureTailFile(filepath.Join(dir, "out-missing.log"), 64); err == nil {
+		t.Fatal("missing file must error (typed file_error upstream)")
+	}
+	// bigger than the window: only the tail comes back
+	big := filepath.Join(dir, "out-cp-2.log")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), 70000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = CaptureTailFile(big, 65536)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = base64.StdEncoding.DecodeString(got)
+	if len(raw) != 65536 {
+		t.Fatalf("big tail len = %d, want 65536", len(raw))
+	}
 }

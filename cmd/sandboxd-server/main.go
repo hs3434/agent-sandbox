@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -39,6 +40,8 @@ var (
 	shutdownSignals     []os.Signal
 	requestShutdownHook = func() {}
 )
+
+var procsDir string // supervisor table + capture plane share one dir (C-12: runtime plane, never the workdir)
 
 func main() {
 	home := flag.String("home", "", "target user home (default: $HOME)")
@@ -101,6 +104,7 @@ func main() {
 	// supervisor: disk-backed table + reaper loop (T8); events piggyback
 	// the death callback (no extra goroutine per handle — D-06 shape)
 	tableDir := filepath.Join(companion.Dir(*home), "procs")
+	procsDir = tableDir // capture plane lands out-<handleID>.log here too
 	var errSup error
 	sup, errSup = companion.NewSupervisor(tableDir)
 	if errSup != nil {
@@ -123,6 +127,21 @@ func main() {
 			"event": "process.exited", "handle_id": handleID, "terminal": terminal,
 		})
 	})
+	// C-13: the companion has no audit bus — sweep counts piggyback the
+	// event channel so the daemon lands the capture_sweep audit line.
+	go func() {
+		var last int64
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for range t.C {
+			if cur := sup.SweptCaptures(); cur != last {
+				pushEvent(map[string]any{
+					"event": "capture.swept", "deleted_total": cur, "delta": cur - last,
+				})
+				last = cur
+			}
+		}
+	}()
 
 	cleanup := func() {
 		log.Printf("shutdown: closing listener + discovery cleanup")
@@ -174,6 +193,9 @@ func serveConn(c net.Conn, token string) {
 			"error": "proto mismatch", "want": companion.ProtoVersion, "got": h.ProtoVersion})
 		return
 	}
+	// D-38/R3-1: the capture sweep window rides every handshake — install
+	// it per-connection so a daemon config change lands on redial.
+	sup.SetCaptureRetentionHours(h.CaptureRetentionHours)
 	if err := json.NewEncoder(c).Encode(map[string]any{
 		"ok": true, "proto_version": companion.ProtoVersion,
 		"os": mustOS(), "arch": mustArch(), "owner_id": h.OwnerID,
@@ -323,8 +345,21 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 				Message: "no POSIX shell found (Git Bash expected on windows); exec_async stays thin here"}
 			break
 		}
-		pc, err := forkAsyncChild(shell, wrapped)
+		// capture plane (D-41 default-on): stdout+stderr land in
+		// procs/out-<handleID>.log. Open failure = launch proceeds, capture
+		// degrades honestly (§5) — the process is worth more than its output.
+		capPath := filepath.Join(procsDir, "out-"+h+".log")
+		capFile, capErr := os.OpenFile(capPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		var capStdout, capStderr io.Writer
+		var capCloser func()
+		if capErr == nil {
+			capStdout, capStderr, capCloser = captureDrain(capFile)
+		}
+		pc, err := forkAsyncChild(shell, wrapped, capStdout, capStderr)
 		if err != nil {
+			if capCloser != nil {
+				capCloser() // no child will write: retire the pipe+drain
+			}
 			sup.Remove(h) // row without a process is a lie — roll back
 			resp.Error = &protocol.ProtoError{Code: "fork_failed", Message: err.Error()}
 			break
@@ -358,11 +393,14 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 			resp.Result = map[string]any{"pgid": int(pgidF), "killed": true}
 			break
 		}
+		// mark-before-kill lives inside sup.Kill (R2-7: every kill path
+		// marks before the signal — the handler-side pre-mark was
+		// pgid-blind); ClearKilledByUs retracts when the kill itself failed.
 		if err := sup.Kill(h); err != nil {
+			sup.ClearKilledByUs(h) // mark landed but kill failed: retract, a natural death must stay honest
 			resp.Error = &protocol.ProtoError{Code: "kill_failed", Message: err.Error()}
 			break
 		}
-		sup.MarkKilledByUs(h) // after success: a natural death racing the kill stays honest
 		resp.Result = map[string]any{"handle_id": h, "killed": true}
 	case "file.read":
 		path, _ := msg.Params["path"].(string)
@@ -373,6 +411,42 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 		}
 		log.Printf("file.read %s durable=%t", path, durable) // trust row (D-27): ops visible, content never logged
 		resp.Result = map[string]any{"path": path, "b64": b64, "durable": durable}
+	case "file.tail":
+		// capture-plane tail read (task 472d263d, D-39). Whitelist =
+		// containment, not prefix (C-15): Clean, must stay inside the
+		// procs dir, and the file name must be exactly out-<handleID>.log
+		// (no separators in the id segment — windows \ and posix / both
+		// covered by the shape check). max_bytes clamped SERVER-side
+		// (the D-27 lesson repeats: never trust the caller).
+		rawPath, _ := msg.Params["path"].(string)
+		tailPath := filepath.Clean(rawPath)
+		if !filepath.IsAbs(tailPath) {
+			// relative = capture-plane relative (the daemon doesn't know
+			// this server's home): resolve against procsDir before the
+			// containment check
+			tailPath = filepath.Join(procsDir, tailPath)
+		}
+		inProcs := false
+		if procsDir != "" {
+			rel, rerr := filepath.Rel(procsDir, tailPath)
+			if rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				inProcs = true
+			}
+		}
+		name := filepath.Base(tailPath)
+		maxBytesF, _ := msg.Params["max_bytes"].(float64)
+		if !inProcs || filepath.Dir(tailPath) != procsDir || !strings.HasPrefix(name, "out-") || !strings.HasSuffix(name, ".log") || strings.ContainsAny(name, `/\`) {
+			log.Printf("file.tail refused %q (outside capture plane)", rawPath) // ops visible, content never logged
+			resp.Error = &protocol.ProtoError{Code: "file_error", Message: "path is outside the capture plane (out-<handle>.log in procs only)"}
+			break
+		}
+		b64, terr := companion.CaptureTailFile(tailPath, int64(maxBytesF))
+		if terr != nil {
+			resp.Error = &protocol.ProtoError{Code: "file_error", Message: terr.Error()}
+			break
+		}
+		log.Printf("file.tail %s bytes-clamped=%d", tailPath, int64(maxBytesF)) // trust row: ops visible, content never logged
+		resp.Result = map[string]any{"path": tailPath, "b64": b64}
 	case "file.write":
 		path, _ := msg.Params["path"].(string)
 		content, _ := msg.Params["b64"].(string)

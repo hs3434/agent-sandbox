@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -22,9 +23,17 @@ func requestShutdown() { requestShutdownHook() }
 // forkAsyncChild starts the wrapper shell detached (D-32): unix = setsid'd
 // new process group — the daemon's kill path reaches the whole family via
 // -pgid.
-func forkAsyncChild(shell string, wrapped string) (*exec.Cmd, error) {
+func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
 	pc := exec.Command(shell, "-c", wrapped)
 	pc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if stdout != nil {
+		// capture plane (D-41): child writes into the per-launch pipe; the
+		// drain goroutine lands bytes on disk (C-11: read to EOF, write
+		// errors drop bytes but never stop draining — a stalled reader
+		// blocks the child once the pipe fills).
+		pc.Stdout = stdout
+		pc.Stderr = stderr
+	}
 	if err := pc.Start(); err != nil {
 		return nil, err
 	}

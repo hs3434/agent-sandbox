@@ -12,3 +12,8 @@
 2026-12-01T02:12:13.720Z T3 replay-verified: ["bash","-c","python3 /tmp/opencode/e2e/async_honesty.py && echo T3_E2E_OK=pass"] :: e2e: container_build returns bld- handle → async_list visible → async_read has S
 2026-12-01T02:12:23.866Z T4 replay-verified: ["bash","-c","python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass"] :: e2e honesty: SIGKILL sandboxd mid-capture → restart → boot reaper resurrects: de
 2026-12-01T02:12:41.020Z T5 replay-verified: ["bash","-c","python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass"] :: e2e honesty: SIGKILL sandboxd mid-capture → restart → async_list row stays runni
+2026-12-03T10:15:29.535Z T-1 replay-verified: ["python3","/tmp/opencode/e2e/capture_kill.py"]
+2026-12-03T10:15:54.151Z T-2 replay-verified: ["python3","/tmp/opencode/e2e/capture_kill.py"]
+2026-12-03T10:16:15.228Z T-3 replay-verified: ["python3","/tmp/opencode/e2e/capture_kill.py"]
+2026-12-03T10:16:36.060Z T-4 replay-verified: ["python3","/tmp/opencode/e2e/capture_kill.py"]
+2026-12-03T10:16:50.721Z T-5 replay-verified: ["python3","/tmp/opencode/e2e/win_capture_kill.py"]

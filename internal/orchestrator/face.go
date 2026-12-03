@@ -420,6 +420,10 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 			"cmd": tailStr(h.Cmd, 60), "state": h.State,
 			"exit_reason": h.ExitReason, "created": h.CreatedAt,
 			"backend": h.ExeEnv,
+			// capture field (task 472d263d, R3-3): static truth, zero remote
+			// stat — exec+companion+build rows capture by default (D-41);
+			// shell pseudo-rows keep output in the session buffer instead
+			"capture": !strings.HasPrefix(h.ID, "shell"),
 		}
 		// docker running rows: pull truth before asserting liveness
 		if h.State == "running" && h.ExeEnv == "docker" {
@@ -506,16 +510,46 @@ func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
 		"handle_id": handleID, "state": h.State, "exit_reason": h.ExitReason,
 		"cmd": h.Cmd, "env": lastSeg(string(h.EnvID)), "backend": h.ExeEnv,
 	}
-	// companion rows: no capture plane P1 — typed honest refusal
+	// companion rows: capture tail via the file.tail RPC (task 472d263d,
+	// D-39 — replaces the P1 honest refusal). Failures degrade honestly,
+	// never block: the state fields above are already the truth.
 	if h.ExeEnv == "companion" {
-		res["output"] = "unsupported"
-		res["note"] = "companion-axis capture lands P1; output goes where your command redirects it"
+		if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+			if ft, isFT := mc.(interface {
+				FileTail(ctx context.Context, path string, maxBytes int64) ([]byte, error)
+			}); isFT {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				data, terr := ft.FileTail(ctx, "out-"+handleID+".log", 64*1024)
+				cancel()
+				switch {
+				case terr != nil:
+					res["output"] = ""
+					res["output_unavailable"] = "capture read failed: " + terr.Error()
+				case len(data) == 0:
+					res["output"] = ""
+					res["note"] = "zero bytes captured"
+				default:
+					res["output"] = clipStr(string(data))
+				}
+			} else {
+				res["output"] = ""
+				res["output_unavailable"] = "companion channel lacks the tail face (pre-upgrade server)"
+			}
+		} else {
+			res["output"] = ""
+			res["output_unavailable"] = "machine channel not connected"
+		}
 		return res, nil
 	}
 	// docker exec/build rows: capture log tail (64KB keep-tail, = blocking cap)
 	path := filepath.Join(o.workHome, ".outputs", handleID+".log")
 	if data, err := os.ReadFile(path); err == nil {
-		res["output"] = clipStr(string(data))
+		if len(data) == 0 {
+			res["output"] = ""
+			res["note"] = "zero bytes captured"
+		} else {
+			res["output"] = clipStr(string(data))
+		}
 		if h.State == "running" && strings.HasPrefix(handleID, "bld-") {
 			res["stale"] = true
 		}
@@ -533,6 +567,94 @@ func clipStr(s string) string {
 		return s
 	}
 	return s[len(s)-maxOut:]
+}
+
+// AsyncKill disposes one async artifact (task 472d263d, D-40 strict
+// dispatch). C-1: grammar first — an id that fails the whitelist touches
+// nothing. Dispatch: 64hex docker exec → container kill sequence;
+// cp-* companion → server kill RPC (mark-before-kill keeps the death
+// honest); shell:* → pointer to shell_remove (session teardown is that
+// tool's semantics, not kill's); bld-* → typed refusal (a build is not a
+// signal-able process). Unknown-but-grammatical ids answer not_found.
+// Every branch lands one tool_call audit line (R3-5: disposal attempts
+// are traceable, incl. refusals).
+func (o *Orchestrator) AsyncKill(ctx context.Context, handleID string) (map[string]any, error) {
+	audit := func(action, detail string) {
+		o.auditEvent(resource.ResourceID("async:"+handleID), "tool_call", action, detail)
+	}
+	if !store.ValidHandleID(handleID) {
+		audit("async_kill refused", "bad grammar")
+		return nil, fmt.Errorf("bad_handle: %q is not a known handle id shape (async_list for the inventory)", handleID)
+	}
+	// shell pseudo-handle: teardown lives in shell_remove (D-40: no
+	// duplicate face)
+	if store.IsShellHandle(handleID) {
+		audit("async_kill refused", "shell session: use shell_remove")
+		return nil, fmt.Errorf("use shell_remove: killing a shell session means tearing it down (shell_remove owns that semantic)")
+	}
+	// build handles: not a process — nothing to signal (D-40 option B rejected:
+	// hiding container removal behind kill is a destructive surprise)
+	if strings.HasPrefix(handleID, "bld-") {
+		audit("async_kill refused", "build is not a process")
+		return nil, fmt.Errorf("build is not a process (cannot be signaled) — wait for completion, or container_remove the env")
+	}
+	h, err := o.store.GetHandle(handleID)
+	if err != nil {
+		audit("async_kill refused", "unknown handle")
+		return nil, fmt.Errorf("not_found: no ledger row for %q (async_list for the inventory)", handleID)
+	}
+	if h.State != "running" {
+		audit("async_kill idempotent", "already dead: "+h.ExitReason)
+		return map[string]any{"handle_id": handleID, "killed": false,
+			"state": h.State, "exit_reason": h.ExitReason,
+			"note": "already_dead — nothing to signal"}, nil
+	}
+	if h.ExeEnv != "companion" {
+		// docker axis: the asyncExecFace (container-internal TERM→KILL,
+		// addressed by the exec's pgid)
+		be := o.backendFor(lastSeg(string(h.EnvID)))
+		km, isK := be.(asyncExecFace)
+		if !isK {
+			audit("async_kill refused", "backend lacks the kill face")
+			return nil, fmt.Errorf("backend %q lacks the kill face", h.ExeEnv)
+		}
+		if err := km.Kill(ctx, resource.ResourceID(h.EnvID), h.PGID); err != nil {
+			if strings.Contains(err.Error(), "No such exec instance") || strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "is not running") {
+				audit("async_kill refused", "docker row gone")
+				return nil, fmt.Errorf("not_found: docker exec instance for %q is gone (reaper likely resolved it; async_list for truth)", handleID)
+			}
+			audit("async_kill failed", err.Error())
+			return nil, fmt.Errorf("kill failed: %w", err)
+		}
+		audit("async_kill", "docker kill dispatched: "+handleID)
+		return map[string]any{"handle_id": handleID, "killed": true,
+			"note": "TERM→KILL dispatched in-container; async_list/async_read pull the resolved truth"}, nil
+	}
+	mc, hasMC := o.backends[lastSeg(string(h.EnvID))]
+	if !hasMC {
+		audit("async_kill refused", "machine channel missing")
+		return nil, fmt.Errorf("not_found: machine %q not connected", lastSeg(string(h.EnvID)))
+	}
+	{
+		// companion axis: server kill RPC (handle-addressed; the push flips
+		// the ledger to signaled)
+		km, ok := mc.(interface {
+			Kill(ctx context.Context, id resource.ResourceID, pid int) error
+		})
+		if !ok {
+			audit("async_kill refused", "machine lacks the kill face")
+			return nil, fmt.Errorf("machine %q lacks the kill face", lastSeg(string(h.EnvID)))
+		}
+		if err := km.Kill(ctx, resource.ResourceID(h.EnvID), h.PGID); err != nil {
+			// unknown_handle → not_found (R1-11: GC'd rows and grammar-valid
+			// garbage must not surface as raw kill failures)
+			audit("async_kill failed", err.Error())
+			return nil, fmt.Errorf("not_found: companion has no live row for %q (10min row GC may have consumed it; async_list for the inventory)", handleID)
+		}
+		audit("async_kill", "companion kill dispatched: "+handleID)
+		return map[string]any{"handle_id": handleID, "killed": true,
+			"note": "death arrives via the companion push (state flips to signaled)"}, nil
+	}
 }
 
 // tailStr truncates keeping the tail for list rows.

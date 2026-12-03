@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,4 +237,33 @@ func indexOfStr(args []string, tok string) int {
 		}
 	}
 	return -1
+}
+
+// CaptureTailFile reads the last ≤maxBytes bytes of a capture file for the
+// file.tail RPC (task 472d263d, D-39): bounded tail-read, never a
+// whole-file load — a multi-MB build log streams only its tail off disk.
+// No binary refusal here (capture logs are byte streams by definition);
+// size is bounded by maxBytes, not by MaxFileBytes.
+func CaptureTailFile(path string, maxBytes int64) (b64 string, err error) {
+	if maxBytes <= 0 || maxBytes > 64*1024 {
+		return "", fmt.Errorf("max_bytes must be 1..65536, got %d", maxBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	off := fi.Size() - maxBytes
+	if off < 0 {
+		off = 0
+	}
+	data := make([]byte, fi.Size()-off)
+	if _, err := f.ReadAt(data, off); err != nil && err != io.EOF {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
 }

@@ -43,6 +43,10 @@ type Deps struct {
 	Tenant      string
 	ExecTimeout time.Duration            // user-configurable (I6 layer 1)
 	ImageLister func() ([]string, error) // docker images (container_images tool)
+	// CaptureRetentionHours bounds the docker-axis capture sweep (task
+	// 472d263d, D-38). 0 = 24h default; negative already rejected at
+	// config.Validate.
+	CaptureRetentionHours int
 }
 
 // Orchestrator is the control-plane composition: one default backend (docker)
@@ -64,6 +68,7 @@ type Orchestrator struct {
 	execTimeout    time.Duration            // I6: config override ?: 60s contract default
 	imageLister    func() ([]string, error) // docker image enumeration (nil = unsupported)
 	pullCache      map[string]time.Time     // async_list pull-truth TTL (burst calls don't multiply probes)
+	captureHours   int                      // docker-axis capture sweep window (D-38, 0 = 24h)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -95,12 +100,76 @@ func New(deps Deps) (*Orchestrator, error) {
 		locks:         resource.NewOrchestrator(),
 		execTimeout:   timeout,
 		imageLister:   deps.ImageLister,
+		captureHours:  deps.CaptureRetentionHours,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
 		pullCache:     map[string]time.Time{},
 	}
 	o.reconcileHandles(deps.Backend)
+	o.startCaptureSweep()
 	return o, nil
+}
+
+// startCaptureSweep launches the docker-axis capture sweep (task 472d263d,
+// D-38): boot + every 30min, <work_home>/.outputs/*.log older than the
+// retention window is deleted — C-14 exempts running handles' files (a
+// zero-output long job must not lose future output; windows cannot unlink
+// an open file anyway). C-13: one audit line per sweep pass, counts only.
+func (o *Orchestrator) startCaptureSweep() {
+	go func() {
+		hours := o.captureHours
+		if hours <= 0 {
+			hours = 24
+		}
+		t := time.NewTicker(30 * time.Minute)
+		defer t.Stop()
+		for {
+			o.captureSweepPass(hours)
+			select {
+			case <-o.sessCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+func (o *Orchestrator) captureSweepPass(hours int) {
+	outDir := filepath.Join(o.workHome, ".outputs")
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return // no capture dir yet: nothing to sweep
+	}
+	cutoff := time.Now().Add(-time.Duration(hours) * time.Hour)
+	// C-14: running ledger rows keep their files
+	running := map[string]bool{}
+	rows, _ := o.store.ListAllHandles()
+	for _, h := range rows {
+		if h.State == "running" {
+			running[h.ID] = true
+		}
+	}
+	deleted := 0
+	for _, e := range entries {
+		name := e.Name()
+		handleID := strings.TrimSuffix(name, ".log")
+		if !strings.HasSuffix(name, ".log") || running[handleID] {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if fi.ModTime().Before(cutoff) {
+			if os.Remove(filepath.Join(outDir, name)) == nil {
+				deleted++
+			}
+		}
+	}
+	if deleted > 0 {
+		o.auditEvent(resource.ResourceID("capture-sweep"), "", "capture_sweep",
+			fmt.Sprintf("deleted=%d window=%dh", deleted, hours))
+	}
 }
 
 // reconcileHandles is the D-06 write-ahead closure: running ledger rows are

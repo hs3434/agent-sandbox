@@ -1,0 +1,21 @@
+[PASS] T1 async launch returns handle {'_events': [{'action': 'async_kill refused', 'outcome': 'ok', 'resource_id': 'async:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[PASS] T1 capture read returns real output 'capture-alpha-line-1\ncapture-alpha-line-2\n'
+[PASS] T1 no more unsupported 
+[PASS] T1 zero-byte capture notes honestly {'_events': [{'action': 'handle dead', 'outcome': 'ok', 'resource_id': ''}], 'backend': 'docker', 'cmd': 'true', 'env': 't1-async', 'exit_reason': 'exited(0)', 'handle_id': '1de833970987897d63111fb72f
+[PASS] T2 mid-run shows partial output 'poll-A\n'
+[PASS] T2 final output complete 
+[PASS] T2 repeat read stable 
+[PASS] T3 docker kill accepted {'_events': [{'action': 'async_kill', 'outcome': 'ok', 'resource_id': 'async:57d8da0749526f3ce1a5052dc739a51e0a1777045dbae15e9f784cd9832c1dc6'}], 'han
+[PASS] T3 killed handle flips dead dead
+[PASS] T3 repeat kill idempotent {'_events': [{'action': 'async_kill idempotent', 'outcome': 'ok', 'resource_id': 'async:57d8da0749526f3ce1a5052dc739a51e0a1777045dbae15e9f784cd9832c1d
+[PASS] T3 shell session open {'_events': [], 'shell': {'id': 'sh-1796289527385771574', 'env': 't1-async', 'dialect': 'posix', 'purpose': 'kill-probe'
+[PASS] T3 shell:* refused → shell_remove {"jsonrpc": "2.0", "id": 524, "error": {"code": 0, "message": "use shell_remove: killing a shell session means tearing it down (shell_remove owns that
+[PASS] T3 bld-* refused (not a process) {"jsonrpc": "2.0", "id": 525, "error": {"code": 0, "message": "build is not a process (cannot be signaled) \u2014 wait for completion, or container_re
+[PASS] T3 bad grammar refused {"jsonrpc": "2.0", "id": 526, "error": {"code": 0, "message": "bad_handle: \"../etc/passwd\" is not a known handle id sh
+[PASS] T3 unknown exec → not_found {"jsonrpc": "2.0", "id": 527, "error": {"code": 0, "message": "not_found: no ledger row for \"aaaaaaaaaaaaaaaaaaaaaaaaaa
+[PASS] T4 capture file exists /work/run/projects/bio-24/my_projects/agent-sandbox/.tmp-e2e/work/.outputs/d0912097a0c84c5782f3dff445cb586b49d29326eef5ddc51d5401482754f4ea.log
+[PASS] T4 expired capture deleted by boot sweep /work/run/projects/bio-24/my_projects/agent-sandbox/.tmp-e2e/work/.outputs/d0912097a0c84c5782f3dff445cb586b49d29326eef5ddc51d5401482754f4ea.log
+[PASS] T4 running capture exempt (C-14) /work/run/projects/bio-24/my_projects/agent-sandbox/.tmp-e2e/work/.outputs/559329ea01c184a98716730079c1446816384cd81a417a4ee5b4e89835f34403.log
+[PASS] T4 post-sweep read answers honestly {"_events": [{"action": "resource_created", "outcome": "ok", "resource_id": "default:exec_env:t1-async"}, {"action": "shell_exec", "outcome": "ok", "resource_id": "default:exec_env:t1-async"}, {"actio
+
+ALL TRUTHS HOLD (T-1..T-4 docker-axis; T-5 companion axis = winbuild round)

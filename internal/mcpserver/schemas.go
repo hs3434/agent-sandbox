@@ -44,6 +44,10 @@ var toolSchemas = map[string]*jsonschema.Schema{
 		entry("handle_id", str(), "id from async_list: 64-hex exec, cp-* companion, bld-* build, or shell:<id> session"),
 		"handle_id",
 	),
+	"async_kill": obj(
+		entry("handle_id", str(), "live async handle from async_list: 64-hex exec or cp-* companion (shell:* must use shell_remove; bld-* cannot be signaled)"),
+		"handle_id",
+	),
 	"file_read": obj(
 		entry("path", str(), "file path (workdir-relative or container-namespace)"),
 		entry("machine", str(), "target machine"),

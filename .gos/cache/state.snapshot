@@ -2,187 +2,158 @@
   "schema_version": 6,
   "repo_id": "a78c63fbf7c766cd",
   "level": 2,
-  "current_stage": "BUILD",
+  "current_stage": "VERIFY",
   "completed_stages": [
     "THINK",
-    "PLAN"
+    "PLAN",
+    "VERIFY"
   ],
   "intent": {
-    "summary": "shell face deepening: shell_read tool (wire Read), session death awareness (drain exit → audit → piggyback), shell_list absorbed into status (AD-033), image_build observability (structured JSON-stream progress, build audit events, tar size warning)",
+    "summary": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real output via file.read RPC; async_kill tool (grammar-dispatched disposal: docker Kill / companion kill RPC / typed refusal for build+shell); output retention sweep — age-based cleanup of capture files on both axes",
     "confirmed": true,
     "confirmation": {
       "mode": "headless-auto",
-      "ts": "2026-11-28T08:55:21.957Z"
+      "ts": "2026-12-03T06:19:23.393Z"
     }
   },
   "approvals": {
-    "THINK": "2026-11-30T05:48:25.933Z"
+    "THINK": "2026-12-03T08:52:39.809Z"
   },
-  "spec_path": ".gos/task/2c31180f/spec.md",
-  "plan_path": ".gos/task/2c31180f/plan.md",
+  "spec_path": ".gos/task/472d263d/spec.md",
+  "plan_path": ".gos/task/472d263d/plan.md",
   "project": false,
   "requirements": [
     {
       "id": "R-01",
-      "text": "shell face deepening: shell_read tool (wire Read), session death awareness (drain exit → audit → piggyback), shell_li...",
-      "phase": null,
-      "level": 2
-    },
-    {
-      "id": "R-02",
-      "text": "async_list tool: no args, lists all async handles (docker exec + build + companion), fields handle_id/env/cmd(truncated)/state/exit_reason/created_at; process_wait deleted",
-      "phase": null,
-      "level": 2
-    },
-    {
-      "id": "R-03",
-      "text": "async_read(handle_id): docker exec handles return captured output (tail-clipped) + state; build handles return structured build log; shell sessions via shell:<id> pseudo-handle return buffered residual + busy/terminated; companion handles typed output: unsupported",
-      "phase": null,
-      "level": 2
-    },
-    {
-      "id": "R-04",
-      "text": "container_build returns handle (write-ahead into ledger), build log lands host-side; image_built/build_failed audit events",
-      "phase": null,
-      "level": 2
-    },
-    {
-      "id": "R-05",
-      "text": "build context tar >100MB returns warning (actual size, non-blocking)",
-      "phase": null,
-      "level": 2
-    },
-    {
-      "id": "R-06",
-      "text": "session drain exit (not userland Close) → audit event → piggyback delivery; dead session residual output stays readable until shell_remove",
+      "text": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real outpu...",
       "phase": null,
       "level": 2
     }
   ],
   "decisions": [
     {
-      "id": "D-33",
-      "title": "async_read unified async-artifact reader (exec capture output + build log + shell pseudo-handle, grammar-validated)",
-      "rationale": "ledger handle model unifies async state; one read verb beats two-tool tax; snapshot read non-destructive",
-      "birth_phase": "P0",
-      "status": "open",
-      "anchor": null,
-      "covered": false,
-      "covered_by": null
+      "id": "D-38",
+      "title": "output capture retention: age sweep 24h default via capture_retention_hours, knob delivered to companion via handshake f",
+      "rationale": "capture files must outlive proc rows (10min GC would evaporate output); age sweep keeps disk bounded on both long-lived machines; LRU unpredictable; no-GC is unbounded growth",
+      "status": "covered",
+      "covered": true,
+      "source": "spec.md"
     },
     {
-      "id": "D-34",
-      "title": "shell_list deleted, sessions absorbed into status",
-      "rationale": "AD-033 shallow/deep split precedent; single-user no transition ceremony",
-      "birth_phase": "P0",
-      "status": "open",
-      "anchor": null,
-      "covered": false,
-      "covered_by": null
+      "id": "D-39",
+      "title": "companion capture read = new file.tail RPC (max_bytes from end, server-side clamp+containment), daemon clips 64KB tail s",
+      "rationale": "whole-file read hits the 10MB frame ceiling and wastes bandwidth; write-time rolling truncate breaks axis symmetry",
+      "status": "covered",
+      "covered": true,
+      "source": "spec.md"
     },
     {
-      "id": "D-35",
-      "title": "container_build async: platform-generated bld- handle + host-side log + build audit events",
-      "rationale": "build is a real daemon process, ledger-isomorphic; minute builds cannot survive 60s MCP timeout",
-      "birth_phase": "P0",
-      "status": "open",
-      "anchor": null,
-      "covered": false,
-      "covered_by": null
+      "id": "D-40",
+      "title": "async_kill strict grammar dispatch: docker/companion real kill, shell:* -> shell_remove pointer, bld-* typed refusal (no",
+      "rationale": "kill semantics must not hide destructive actions (container removal) nor duplicate shell_remove",
+      "status": "covered",
+      "covered": true,
+      "source": "spec.md"
     },
     {
-      "id": "D-36",
-      "title": "build context 100MB soft warning via zero-alloc pre-pass before tar",
-      "rationale": "agent owns .dockerignore declaration; platform warns with facts, never blocks",
-      "birth_phase": "P0",
-      "status": "open",
-      "anchor": null,
-      "covered": false,
-      "covered_by": null
-    },
-    {
-      "id": "D-37",
-      "title": "async_list pure list replaces process_wait point-lookup",
-      "rationale": "no tool lists handle_ids today; forgotten id escapes management; single-digit handles make list cheap",
-      "birth_phase": "P0",
-      "status": "open",
-      "anchor": null,
-      "covered": false,
-      "covered_by": null
+      "id": "D-41",
+      "title": "companion capture on by default, no opt-out — symmetric with docker axis, forgotten-output is recoverable",
+      "rationale": "opt-in fails exactly the way 'forgotten handle leaves management' fails; opt-out protects a nonexistent scenario",
+      "status": "covered",
+      "covered": true,
+      "source": "spec.md"
     }
   ],
   "observable_truths": [
     {
-      "id": "T1",
-      "description": "e2e: shell_exec async → async_list lists handle (running) → async_read captures output → kill → dead + exit_reason; no pre-known handle_id needed",
+      "id": "T-1",
+      "text": "companion/docker async capture: zero-redirect output read back via async_read (tail-clipped); zero-byte captures note honestly",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_list.py && echo T1_E2E_OK=pass\"]",
-        "output_excerpt": "T1_E2E_OK=pass",
-        "artifact_path": ".gos/task/2c31180f/evidence/t1_probe.out",
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
     {
-      "id": "T2",
-      "description": "e2e: shell session timeout → async_read(shell:<id>) = ready + accumulated output, re-read identical (non-destructive); session killed in-container → piggyback shell-died event → residual readable before remove",
+      "id": "T-2",
+      "text": "repeat async_read stable; mid-run read shows partial output (progress-poll shape)",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_read.py && echo T2_E2E_OK=pass\"]",
-        "output_excerpt": "2 TIMEOUT: exit=124 (want 124)",
-        "artifact_path": ".gos/task/2c31180f/evidence/t2_probe.out",
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
     {
-      "id": "T3",
-      "description": "e2e: container_build returns bld- handle → async_list visible → async_read has Step N/n log + image_built audit; >100MB workdir → size warning before tar, build not blocked; concurrent same-tag build → build_in_progress",
+      "id": "T-3",
+      "text": "async_kill strict dispatch: docker/companion real kill, shell:*/bld-* typed refusals, already_dead idempotent, unknown -> not_found; death events honest (signaled, no exit_unknown race)",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_honesty.py && echo T3_E2E_OK=pass\"]",
-        "output_excerpt": "T3_E2E_OK=pass",
-        "artifact_path": ".gos/task/2c31180f/evidence/t3t5_probe.out",
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
     {
-      "id": "T4",
-      "description": "e2e honesty: SIGKILL sandboxd mid-capture → restart → boot reaper resurrects: dead rows flip honest terminal (no phantom running), live rows stay watched (death still piggybacks), build rows marked stale; async_read returns pre-restart partial output; idempotent replay does not re-capture",
+      "id": "T-4",
+      "text": "retention sweep: expired capture deleted, running handles exempt, post-sweep read answers output_unavailable honestly",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass\"]",
-        "output_excerpt": "T4_E2E_OK=pass",
-        "artifact_path": ".gos/task/2c31180f/evidence/t4_probe.out",
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
         "replay": true
       }
     },
     {
-      "id": "T5",
-      "description": "e2e honesty: SIGKILL sandboxd mid-capture → restart → async_list row stays running + stale:true (last-known, no active reconcile); async_read returns pre-restart partial output (host file survived, zero recovery mechanism); idempotent replay does not re-capture",
+      "id": "T-5",
+      "text": "winbuild real-machine full chain: companion capture + file.tail + async_kill(cp-*) + capture field",
       "verified": true,
       "evidence": {
-        "command": "[\"bash\",\"-c\",\"python3 /tmp/opencode/e2e/async_boot.py && echo T4_E2E_OK=pass\"]",
-        "output_excerpt": "T4_E2E_OK=pass",
-        "artifact_path": ".gos/task/2c31180f/evidence/t4_probe.out",
+        "command": "[\"python3\",\"/tmp/opencode/e2e/win_capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=9 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/winbuild-round.txt",
         "replay": true
       }
     }
   ],
   "gaps": [],
   "activation_source": "headless",
-  "task_head": "2c31180f5b3aab592b99912369ce3b64fd4b4b5d",
-  "changelog_user_summary": "async face unification design: async_list replaces process_wait point-lookup, async_read unifies async artifact reads with capture layer, container_build goes async with ledger handles, shell_list absorbed into status, session death awareness",
+  "task_head": "472d263d5ad38bd2b94cec3619bccdc11bd5282f",
+  "checkpoints": [
+    {
+      "stage": "THINK",
+      "unit": "area-capture-retention",
+      "done": "D-38 decided (24h age sweep)",
+      "remaining": "areas: async_read read-shape, async_kill grammar table, capture opt-in/default",
+      "at": "2026-12-03T07:41:43.437Z"
+    },
+    {
+      "stage": "THINK",
+      "unit": "area-capture-read-shape",
+      "done": "D-39 decided (server-side tail-read RPC)",
+      "remaining": "areas: async_kill grammar table, capture opt-in/default",
+      "at": "2026-12-03T07:44:49.917Z"
+    },
+    {
+      "stage": "THINK",
+      "unit": "area-kill-grammar",
+      "done": "D-40 decided (strict dispatch + typed refusals)",
+      "remaining": "area: capture opt-in/default",
+      "at": "2026-12-03T08:01:02.048Z"
+    },
+    {
+      "stage": "THINK",
+      "unit": "area-capture-default",
+      "done": "D-41 decided (capture on by default, no opt-out)",
+      "remaining": "spec compile + red team 3 rounds + approval",
+      "at": "2026-12-03T08:20:38.059Z"
+    }
+  ],
   "spec_gate_version": 3,
-  "spec_sha256": "c545e40291859972a8e9774fbdf0de5b4d2572e9751a54d6e8bbed30a38c54ec",
-  "semantic": {
-    "allowlist": [
-      "cmd/sandboxd/adapters.go",
-      "internal/mcpserver/server.go",
-      "internal/orchestrator/orchestrator.go",
-      "pkg/container/container_test.go",
-      "pkg/shell/session.go",
-      "pkg/shell/session_test.go",
-      "pkg/store/handleid.go"
-    ]
-  }
+  "spec_sha256": "654c48dddfcf32b7ab25a4832ca736530c2ad98a675f1bf3ac70f5825a4fa7b0"
 }

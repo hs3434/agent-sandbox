@@ -49,6 +49,22 @@ func (t Target) Axis() string {
 // in Resolve* methods).
 type Limits struct {
 	ExecTimeoutSeconds int `yaml:"exec_timeout_seconds,omitempty"`
+	// CaptureRetentionHours bounds the capture plane's disk life on both
+	// axes (task 472d263d, D-38): files older than this are swept. 0 =
+	// default 24h; explicit 0 is unavailable (YAML omitempty can't tell) —
+	// use a large value instead; negative is a misconfiguration rejected
+	// at Validate ("future cutoff sweeps everything incl. running files").
+	CaptureRetentionHours int `yaml:"capture_retention_hours,omitempty"`
+}
+
+// ResolveCaptureRetention is the single-hit resolution (I6): user value or
+// the 24h contract default. Delivered to the companion axis via the
+// handshake field (the server keeps no config file of its own).
+func (c *Config) ResolveCaptureRetention() int {
+	if c.Limits.CaptureRetentionHours > 0 {
+		return c.Limits.CaptureRetentionHours
+	}
+	return 24
 }
 
 // Config is the whole sandbox.yaml.
@@ -90,6 +106,9 @@ func (c *Config) ResolveExecTimeout() time.Duration {
 func (c *Config) Validate() error {
 	if c.Storage.WorkHome == "" {
 		return fmt.Errorf("storage.work_home is required (workdir invariant)")
+	}
+	if c.Limits.CaptureRetentionHours < 0 {
+		return fmt.Errorf("limits.capture_retention_hours: negative retention means a future cutoff — the first sweep would delete every capture including running ones; use 0 for the default or omit for 24h")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +

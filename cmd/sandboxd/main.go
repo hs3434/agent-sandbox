@@ -78,21 +78,23 @@ func main() {
 				log.Printf("machine %q connect failed (will retry lazily): %v", name, err)
 			}
 			rm := remoteMachine{be: remoteBe, name: name, axis: m.Axis()}
-			rm.StartCompanion("default") // D-18 owner id (config surface in T10)
-			namedBackends[name] = &rm    // pointer: CompanionState has a pointer receiver
+			rm.StartCompanion("default")                                  // D-18 owner id (config surface in T10)
+			rm.cc.SetCaptureRetentionHours(cfg.ResolveCaptureRetention()) // D-38 knob delivery (handshake, R3-1)
+			namedBackends[name] = &rm                                     // pointer: CompanionState has a pointer receiver
 		}
 	}
 
 	// reconcile: adopt daemon-truth before serving (spec §3.1)
 	orch, err := orchestrator.New(orchestrator.Deps{
-		Store:       st,
-		Audit:       bus,
-		Backend:     adapter{dockerBe},
-		Backends:    namedBackends,
-		WorkHome:    cfg.HostWorkHome(),
-		Tenant:      "default",
-		ExecTimeout: cfg.ResolveExecTimeout(),
-		ImageLister: func() ([]string, error) { return dockerBe.ListImages(context.Background()) },
+		Store:                 st,
+		Audit:                 bus,
+		Backend:               adapter{dockerBe},
+		Backends:              namedBackends,
+		WorkHome:              cfg.HostWorkHome(),
+		Tenant:                "default",
+		ExecTimeout:           cfg.ResolveExecTimeout(),
+		CaptureRetentionHours: cfg.ResolveCaptureRetention(),
+		ImageLister:           func() ([]string, error) { return dockerBe.ListImages(context.Background()) },
 	})
 	if err != nil {
 		fatal("orchestrator: %v", err)
