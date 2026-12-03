@@ -2,9 +2,10 @@
   "schema_version": 6,
   "repo_id": "a78c63fbf7c766cd",
   "level": 2,
-  "current_stage": "THINK",
+  "current_stage": "BUILD",
   "completed_stages": [
-    "THINK"
+    "THINK",
+    "PLAN"
   ],
   "intent": {
     "summary": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real output via file.read RPC; async_kill tool (grammar-dispatched disposal: docker Kill / companion kill RPC / typed refusal for build+shell); output retention sweep — age-based cleanup of capture files on both axes",
@@ -62,7 +63,63 @@
       "source": "spec.md"
     }
   ],
-  "observable_truths": [],
+  "observable_truths": [
+    {
+      "id": "T-1",
+      "text": "companion/docker async capture: zero-redirect output read back via async_read (tail-clipped); zero-byte captures note honestly",
+      "verified": true,
+      "evidence": {
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "replay": true
+      }
+    },
+    {
+      "id": "T-2",
+      "text": "repeat async_read stable; mid-run read shows partial output (progress-poll shape)",
+      "verified": true,
+      "evidence": {
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "replay": true
+      }
+    },
+    {
+      "id": "T-3",
+      "text": "async_kill strict dispatch: docker/companion real kill, shell:*/bld-* typed refusals, already_dead idempotent, unknown -> not_found; death events honest (signaled, no exit_unknown race)",
+      "verified": true,
+      "evidence": {
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "replay": true
+      }
+    },
+    {
+      "id": "T-4",
+      "text": "retention sweep: expired capture deleted, running handles exempt, post-sweep read answers output_unavailable honestly",
+      "verified": true,
+      "evidence": {
+        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/e2e-capture-kill.txt",
+        "replay": true
+      }
+    },
+    {
+      "id": "T-5",
+      "text": "winbuild real-machine full chain: companion capture + file.tail + async_kill(cp-*) + capture field",
+      "verified": true,
+      "evidence": {
+        "command": "[\"python3\",\"/tmp/opencode/e2e/win_capture_kill.py\"]",
+        "output_excerpt": "PASS_COUNT=9 FAIL_COUNT=0",
+        "artifact_path": ".gos/task/472d263d/evidence/winbuild-round.txt",
+        "replay": true
+      }
+    }
+  ],
   "gaps": [],
   "activation_source": "headless",
   "task_head": "472d263d5ad38bd2b94cec3619bccdc11bd5282f",
