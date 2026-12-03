@@ -1,5 +1,1 @@
-<<<<<<< HEAD
-{"pid":921102,"started_at":"2026-12-03T10:17:58.943Z","boot_id":"cbb1660e-8283-40eb-85a3-a1c26be5bc20","starttime":1045275641}
-=======
-{"pid":4137510,"started_at":"2026-12-03T08:54:35.179Z","boot_id":"cbb1660e-8283-40eb-85a3-a1c26be5bc20","starttime":1044775264}
->>>>>>> c3339e0 (chore(task): advance think — companion-axis output capture: server-side)
+{"pid":4148643,"started_at":"2026-12-03T08:55:50.766Z","boot_id":"cbb1660e-8283-40eb-85a3-a1c26be5bc20","starttime":1044782823}

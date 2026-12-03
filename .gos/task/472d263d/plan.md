@@ -8,14 +8,14 @@
 
 #### T1: server-side capture at fork
 - **Covers**: D-41, R-01
-- **Files**: cmd/sandboxd-server/main.go, cmd/sandboxd-server/proc_windows.go, cmd/sandboxd-server/proc_unix.go, cmd/sandboxd-server/capture.go
+- **Files**: cmd/sandboxd-server/main.go, cmd/sandboxd-server/proc_windows.go, cmd/sandboxd-server/proc_unix.go
 - **Read first**: exec_async fork block (main.go:318-341), forkAsyncChild (proc_windows.go:36, proc_unix.go:25)
 - **Approach**: fork 时 pc.Stdout/pc.Stderr 接同一 writer（io.Pipe 或 os.Pipe + 落盘 goroutine）；写 `procs/out-<handleID>.log`（O_APPEND|O_CREATE 逐写 flush）；reader goroutine 持续 drain 到 EOF（写错误丢弃写继续 drain——C-11）；OpenFile 失败 = launch 照常 + 捕获降级（§5）
 - **Done**: `go build ./cmd/sandboxd-server` + GOOS=windows 构建；单元测：fork 后 echo 输出落文件
 
 #### T2: file.tail RPC + max_bytes clamp + containment whitelist
 - **Covers**: D-39, R-01
-- **Files**: cmd/sandboxd-server/main.go, pkg/remote/companion_client.go, pkg/companion/companion.go, pkg/companion/filesvc.go, pkg/companion/filesvc_test.go, pkg/protocol/protocol.go
+- **Files**: cmd/sandboxd-server/main.go, pkg/remote/companion_client.go, pkg/companion/companion.go
 - **Read first**: file.read handler (main.go:367), FileReadViaProtocol (companion_client.go:477)
 - **Approach**: 新 method `file.tail{path,max_bytes}`：路径 Clean+procs 容器内+文件名精确 `out-<handleID>.log` 形状（C-15）；max_bytes 负/0 拒绝、上限 64KB（server 侧钳制）；`Seek(end-max_bytes)` 尾读 b64 回；daemon 侧 `CompanionClient.FileTail` 对齐 FileReadViaProtocol 形状
 - **Done**: `go build ./...`；单测：白名单逃逸拒绝（../、绝对路径、\\ 分隔符）、钳制、尾读正确
@@ -38,14 +38,14 @@
 
 #### T5: async_kill tool
 - **Covers**: D-40, R-01
-- **Files**: internal/mcpserver/tools.go, internal/mcpserver/server.go, internal/mcpserver/schemas.go, internal/mcpserver/face.go, internal/mcpserver/mcpserver_test.go, internal/orchestrator/face.go, cmd/sandboxd/adapters.go
+- **Files**: internal/mcpserver/tools.go, internal/mcpserver/server.go, internal/mcpserver/schemas.go, internal/orchestrator/face.go, cmd/sandboxd/adapters.go
 - **Read first**: ValidHandleID (handleid.go:21), asyncExecFace (face.go:29), remoteMachine.Kill (adapters.go:141)
 - **Approach**: 注册 `async_kill(handle_id)`；文法校验（C-1）后分派：64hex→af.Kill(pgid)（NotFound→not_found）；cp-*→server kill RPC（unknown_handle→not_found）；shell:*→typed use-shell_remove；bld-*→typed build-not-a-process；已死→already_dead；全分支发 `tool_call` 审计；schemas.go 加行+覆盖测试
 - **Done**: `go test ./internal/mcpserver`；want 列表更新（19 工具）
 
 #### T6: retention sweep both axes
 - **Covers**: D-38, R-01
-- **Files**: internal/config/config.go, internal/orchestrator/orchestrator.go, pkg/companion/supervisor.go, pkg/companion/supervisor_test.go, pkg/protocol/protocol.go, pkg/remote/companion_client.go, cmd/sandboxd-server/main.go, cmd/sandboxd/main.go, CHANGELOG.md
+- **Files**: internal/config/config.go, internal/orchestrator/orchestrator.go, pkg/companion/supervisor.go, pkg/protocol/protocol.go, pkg/remote/companion_client.go, cmd/sandboxd-server/main.go
 - **Read first**: Limits struct (config.go:50), gcTerminal (supervisor.go:138), Handshake struct (protocol.go:45), reconcileHandles (orchestrator.go:109)
 - **Approach**: `limits.capture_retention_hours` int（Validate 拒负）；Handshake 加 `capture_retention_hours` 字段（sandboxd dial 带值，server 落到 supervisor，RetentionWindow const→字段值缺省 24h）；sandboxd boot+30min 周期扫 `.outputs/*.log`（mtime+running 豁免 C-14）+ `capture_sweep` 审计一行；companion gcTerminal 扩扫 `out-*.log`（同豁免）+ 清扫计数经事件推送回 daemon 落审计（C-13）
 - **Done**: `go test ./...`；单测：豁免、过期删、负值拒
