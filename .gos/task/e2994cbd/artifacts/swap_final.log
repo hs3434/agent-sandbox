@@ -1,0 +1,23 @@
+=== setup: install OLD server + boot it manually ===
+[PASS] T-2 old server live (proto 0.9.9) proto=0.9.9 pid=3524322
+=== phase A: daemon boot swaps the old server ===
+[PASS] T-2 companion mode <=90s (swap window) 6s {'address': '127.0.0.1:22', 'mode': 'companion', 'mode_detail': 'sandboxd-server protocol peer active', 'os': 'linux', 'state': 'connected'}
+[PASS] T-2 discovery now current proto proto=1.0.0
+[PASS] T-2 new pid (server replaced) 3524322 -> 3525129
+[PASS] T-2 old server gone old pid 3524322
+[PASS] T-2 async on swapped server cp-1796368893748239917
+[PASS] T-2 async completes swapped-ok
+
+--- conn.json timeline ---
+  t=886.8 pid=3524322 proto=0.9.9
+  t=887.4 MISSING
+  t=891.0 pid=3525129 proto=1.0.0
+--- end timeline ---
+=== phase B: corrupt conn.json + live server -> recovery ===
+[PASS] T-3 corrupt conn.json staged garbage written
+[PASS] T-3 companion mode <=90s (orphan recovered) 6s {'address': '127.0.0.1:22', 'mode': 'companion', 'mode_detail': 'sandboxd-server protocol peer active', 'os': 'linux', 'state': 'connected'}
+[PASS] T-3 conn.json refreshed (parses, current proto) proto=1.0.0
+[PASS] T-3 conn.json 0600 0o600
+
+PASS_COUNT=13 FAIL_COUNT=0
+T-2/T-3 SWAP + ORPHAN TRUTHS HOLD

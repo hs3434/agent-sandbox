@@ -1,0 +1,11 @@
+[PASS] T-4 pre: companion mode 6s companion
+[PASS] T-4 long async started cp-1796369103544320341
+[PASS] T-4 ssh -W bridge present pids=[3547834]
+    killed bridges: [3547834]
+[PASS] T-4 transport loss surfaced honestly channel=disconnected err=EOF
+[PASS] T-4 recovered to companion 0s
+[PASS] T-4 interrupted handle honest terminal state=dead out=slow-done
+
+
+PASS_COUNT=6 FAIL_COUNT=0
+T-4 TRANSPORT KILL TRUTH HOLDS

@@ -17,3 +17,9 @@
 {"ts":"2026-12-03T10:17:44.492Z","path":".gos/task/472d263d/.task-head","head":"22d8b0fc84f18658248767f015b21a9d1f706f74","adopted":true}
 {"ts":"2026-12-03T10:17:44.738Z","path":".gos/task/472d263d/plan.md","head":"22d8b0fc84f18658248767f015b21a9d1f706f74","adopted":true}
 {"ts":"2026-12-03T10:17:44.990Z","path":".gos/task/472d263d/spec.md","head":"22d8b0fc84f18658248767f015b21a9d1f706f74","adopted":true}
+{"ts":"2026-12-04T07:31:29.225Z","path":".gos/task/e2994cbd/plan.md","head":"daf70a51f48092cfeeebd91468519008f12c8edb","adopted":true}
+{"ts":"2026-12-04T07:31:29.476Z","path":".gos/task/e2994cbd/spec.md","head":"daf70a51f48092cfeeebd91468519008f12c8edb","adopted":true}
+{"ts":"2026-12-04T07:31:29.977Z","path":".gos/task/e2994cbd/artifacts/swap_final.log","head":"daf70a51f48092cfeeebd91468519008f12c8edb"}
+{"ts":"2026-12-04T07:31:30.263Z","path":".gos/task/e2994cbd/artifacts/t4c.log","head":"daf70a51f48092cfeeebd91468519008f12c8edb"}
+{"ts":"2026-12-04T07:31:43.585Z","path":".gos/task/e2994cbd/artifacts/boot_final.log","head":"daf70a51f48092cfeeebd91468519008f12c8edb"}
+{"ts":"2026-12-04T07:31:43.855Z","path":".gos/task/e2994cbd/artifacts/t5b.log","head":"daf70a51f48092cfeeebd91468519008f12c8edb"}

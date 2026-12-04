@@ -1,0 +1,10 @@
+{
+  "sandboxd-server-linux": {
+    "sha256": "4d23d1d753eebce322a96f4be617bbb3980e6526e8c0f904e08fd7da6d32f926",
+    "size": 4870037
+  },
+  "sandboxd-server-windows": {
+    "sha256": "833c12969d3c6eea82a6490c7f5ce1698b0c1081a86e5daa609ccb83e16bbb0d",
+    "size": 5194752
+  }
+}

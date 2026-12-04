@@ -47,6 +47,11 @@ type Deps struct {
 	// 472d263d, D-38). 0 = 24h default; negative already rejected at
 	// config.Validate.
 	CaptureRetentionHours int
+	// EnsureDeployed is the unattended-deploy hook (task e2994cbd, D-42):
+	// called before async exec on a machine whose companion is absent or
+	// stale. Nil = no deployer wired (all machines opted out) — the lazy
+	// fallback then keeps the historical honest refusal.
+	EnsureDeployed func(ctx context.Context, machine string, trigger string) error
 }
 
 // Orchestrator is the control-plane composition: one default backend (docker)
@@ -64,11 +69,12 @@ type Orchestrator struct {
 	workHome       string
 	tenant         string
 	locks          *resource.Orchestrator
-	defaultEnvName string                   // follow-style default (dwelling ops switch)
-	execTimeout    time.Duration            // I6: config override ?: 60s contract default
-	imageLister    func() ([]string, error) // docker image enumeration (nil = unsupported)
-	pullCache      map[string]time.Time     // async_list pull-truth TTL (burst calls don't multiply probes)
-	captureHours   int                      // docker-axis capture sweep window (D-38, 0 = 24h)
+	defaultEnvName string                                                   // follow-style default (dwelling ops switch)
+	execTimeout    time.Duration                                            // I6: config override ?: 60s contract default
+	imageLister    func() ([]string, error)                                 // docker image enumeration (nil = unsupported)
+	pullCache      map[string]time.Time                                     // async_list pull-truth TTL (burst calls don't multiply probes)
+	captureHours   int                                                      // docker-axis capture sweep window (D-38, 0 = 24h)
+	ensureDeploy   func(ctx context.Context, machine, trigger string) error // unattended deploy hook (e2994cbd D-42; nil = none)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -101,6 +107,7 @@ func New(deps Deps) (*Orchestrator, error) {
 		execTimeout:   timeout,
 		imageLister:   deps.ImageLister,
 		captureHours:  deps.CaptureRetentionHours,
+		ensureDeploy:  deps.EnsureDeployed,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
 		pullCache:     map[string]time.Time{},

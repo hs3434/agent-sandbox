@@ -1,0 +1,14 @@
+opt-out yaml written
+=== phase A: absent machine → lazy redeploy on demand ===
+[PASS] T-5 pre: boot deployed fresh machine 6s
+[PASS] T-5 boot deploy failed (read-only dir) → not companion mode=thin
+[PASS] T-5 lazy fallback accepted exec hid=cp-1796369390365527005 err=
+[PASS] T-5 lazy-repaired exec completes state=dead out=lazy-repaired
+
+=== phase B: opt-out machine stays untouched ===
+[PASS] T-6 opt-out: no server installed $SRV_DIR/conn-default.json
+[PASS] T-6 opt-out: mode thin (honest) thin
+[PASS] T-6 opt-out: async refused with thin refusal {}
+
+PASS_COUNT=8 FAIL_COUNT=0
+T-5/T-6 LAZY + OPT-OUT TRUTHS HOLD

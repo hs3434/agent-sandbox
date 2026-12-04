@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hs3434/agent-sandbox/internal/deploy"
 	"github.com/hs3434/agent-sandbox/internal/mcpserver"
 	"github.com/hs3434/agent-sandbox/internal/orchestrator"
+	"github.com/hs3434/agent-sandbox/pkg/companion"
 	"github.com/hs3434/agent-sandbox/pkg/container"
 	"github.com/hs3434/agent-sandbox/pkg/remote"
 	"github.com/hs3434/agent-sandbox/pkg/resource"
@@ -24,6 +26,8 @@ type remoteMachine struct {
 	name        string
 	axis        string                  // the axis this target lives on (P0: ssh)
 	cc          *remote.CompanionClient // companion channel (nil = never started)
+	autoDeploy  bool                    // D-42: unattended deployment knob (config, default ON)
+	deployer    *deploy.Deployer        // per-machine unattended deploy pipeline (nil = opt-out)
 	stateMu     sync.Mutex
 	cachedState string
 	stateAt     time.Time
@@ -35,6 +39,54 @@ type remoteMachine struct {
 // StartCompanion attaches the companion channel (T6 mode flip entry).
 func (m *remoteMachine) StartCompanion(ownerID string) {
 	m.cc = m.be.NewCompanionClient(m.name, ownerID)
+}
+
+// ArmDeployer wires the unattended deploy pipeline for this machine
+// (task e2994cbd D-42). audit receives one row per install action (C-20).
+// autoDeploy=false machines never get a deployer (T-6: untouched = idle).
+func (m *remoteMachine) ArmDeployer(audit func(deploy.AuditRow)) {
+	if !m.autoDeploy {
+		return
+	}
+	tr := m.be.NewDeployTransport(
+		func(machine string) *remote.CompanionClient { return m.cc },
+		func(machine string) string { return m.osType() },
+	)
+	m.deployer = deploy.New(tr, deploy.Config{OwnerID: "default"}, audit)
+}
+
+// EnsureDeployed drives this machine to companion-active with the embedded
+// build (boot scan and lazy fallback share this; singleflight inside).
+func (m *remoteMachine) EnsureDeployed(ctx context.Context, trigger deploy.Trigger) error {
+	if m.deployer == nil {
+		return nil // opt-out: silently a no-op (the knob is the operator's)
+	}
+	return m.deployer.Ensure(ctx, m.name, trigger)
+}
+
+// DeployStatus surfaces the pipeline phase for status rendering.
+func (m *remoteMachine) DeployStatus() (deploy.State, string) {
+	if m.deployer == nil {
+		return deploy.StateIdle, "off" // opt-out marker (T-6 honest thin)
+	}
+	return m.deployer.Status(m.name)
+}
+
+func (m *remoteMachine) osType() string {
+	if st, ok := m.be.TargetOf(m.name); ok {
+		return st.OSType
+	}
+	return "linux"
+}
+
+// CompanionChannel surfaces the companion client's L2 state + last error
+// (status honesty, D-44): bridge drops are transient between polls, but the
+// fact they happened is reportable.
+func (m *remoteMachine) CompanionChannel() (string, string) {
+	if m.cc == nil {
+		return "never-started", ""
+	}
+	return m.cc.State(), m.cc.LastError()
 }
 
 // CompanionState is the mode-flip probe (face.go machineMode): "active"
@@ -58,6 +110,11 @@ func (m *remoteMachine) CompanionState() string {
 	st := "down"
 	if err == nil && res["ok"] == true {
 		st = "active"
+		// version honesty (task e2994cbd): a live server on an old proto is
+		// "stale" — the deployer's swap signal, not a healthy active.
+		if v, _ := res["proto_version"].(string); v != "" && v != companion.ProtoVersion {
+			st = "stale"
+		}
 	}
 	m.stateMu.Lock()
 	m.cachedState = st
@@ -111,7 +168,21 @@ func (m *remoteMachine) nextIntent() int64 {
 // (D-06 both axes, same recovery contract).
 func (m *remoteMachine) ExecAsync(ctx context.Context, id resource.ResourceID, cmd string) (*container.Handle, error) {
 	if m.cc == nil || m.CompanionState() != "active" {
-		return nil, fmt.Errorf("machine %q: async exec needs an active companion (thin mode is blocking-only)", m.name)
+		// unattended lazy fallback (task e2994cbd, D-42): the companion is
+		// absent/stale on an opted-IN machine — deploy on demand, then let
+		// the fresh server take this exec. Opted-out machines keep the
+		// honest thin refusal (T-6). C-19 lives in the orchestrator (the
+		// reaper defers swaps while handles run); a direct async call here
+		// means the caller is starting NEW work, nothing to defer.
+		if m.deployer != nil {
+			if err := m.EnsureDeployed(ctx, deploy.TriggerLazy); err == nil {
+				// fall through: CompanionState now active
+			} else {
+				return nil, fmt.Errorf("machine %q: async exec needs an active companion and unattended deploy failed: %w", m.name, err)
+			}
+		} else {
+			return nil, fmt.Errorf("machine %q: async exec needs an active companion (thin mode is blocking-only)", m.name)
+		}
 	}
 	ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

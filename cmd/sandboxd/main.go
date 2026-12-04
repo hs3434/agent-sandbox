@@ -6,16 +6,19 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 
 	"github.com/hs3434/agent-sandbox/internal/config"
+	"github.com/hs3434/agent-sandbox/internal/deploy"
 	"github.com/hs3434/agent-sandbox/internal/mcpserver"
 	"github.com/hs3434/agent-sandbox/internal/orchestrator"
 	"github.com/hs3434/agent-sandbox/pkg/audit"
 	"github.com/hs3434/agent-sandbox/pkg/container"
 	"github.com/hs3434/agent-sandbox/pkg/remote"
+	"github.com/hs3434/agent-sandbox/pkg/resource"
 	"github.com/hs3434/agent-sandbox/pkg/store"
 )
 
@@ -64,7 +67,7 @@ func main() {
 	defer dockerBe.Close()
 
 	// ssh machines (declarative, AD-026): connect each on startup
-	namedBackends := map[string]any{}
+	namedBackends := map[string]*remoteMachine{}
 	if len(cfg.Machines) > 0 {
 		remoteBe, err := remote.Open()
 		if err != nil {
@@ -80,8 +83,52 @@ func main() {
 			rm := remoteMachine{be: remoteBe, name: name, axis: m.Axis()}
 			rm.StartCompanion("default")                                  // D-18 owner id (config surface in T10)
 			rm.cc.SetCaptureRetentionHours(cfg.ResolveCaptureRetention()) // D-38 knob delivery (handshake, R3-1)
+			rm.autoDeploy = m.AutoDeploy()                                // D-42 per-machine opt-out (nil = ON)
 			namedBackends[name] = &rm                                     // pointer: CompanionState has a pointer receiver
 		}
+	}
+
+	// namedBackendsAsAny satisfies the orchestrator's selector-map type
+	// (map[string]any) without re-allocating: same pointers, wider view.
+	namedBackendsAsAny := func() map[string]any {
+		out := make(map[string]any, len(namedBackends))
+		for k, v := range namedBackends {
+			out[k] = v
+		}
+		return out
+	}
+
+	// unattended deployment (task e2994cbd D-42): arm the pipeline per
+	// machine, then boot-scan in the background — a fresh machine path
+	// reaches companion mode without a human scp/pin/paste (T-1).
+	deployAudit := func(row deploy.AuditRow) {
+		outcome := audit.OutcomeOK
+		if row.Outcome == "failed" {
+			outcome = audit.Outcome("error")
+		}
+		_ = bus.Emit(audit.Event{
+			Tenant:     "default",
+			ResourceID: resource.ResourceID("default:machine:" + row.Machine),
+			Action:     "companion_deploy:" + string(row.Trigger),
+			Outcome:    outcome,
+			Detail: fmt.Sprintf("sha256=%s actor=%s outcome=%s %s",
+				row.SHA256[:12], row.Actor, row.Outcome, row.Detail),
+		})
+	}
+	deploy.SetAssets(ServerBinary)
+	log.Printf("deploy: armed check — machines=%d", len(namedBackends))
+	for name, rm := range namedBackends {
+		rm.ArmDeployer(deployAudit)
+		if rm.deployer == nil {
+			log.Printf("deploy %q: opted out (deployer nil)", name)
+			continue // opted out (T-6): deployer stays nil, status honest
+		}
+		log.Printf("deploy %q: armed (auto=%v)", name, rm.autoDeploy)
+		go func(name string, rm *remoteMachine) {
+			if err := rm.EnsureDeployed(context.Background(), deploy.TriggerBoot); err != nil {
+				log.Printf("deploy %q: %v (lazy fallback armed)", name, err)
+			}
+		}(name, rm)
 	}
 
 	// reconcile: adopt daemon-truth before serving (spec §3.1)
@@ -89,12 +136,19 @@ func main() {
 		Store:                 st,
 		Audit:                 bus,
 		Backend:               adapter{dockerBe},
-		Backends:              namedBackends,
+		Backends:              namedBackendsAsAny(),
 		WorkHome:              cfg.HostWorkHome(),
 		Tenant:                "default",
 		ExecTimeout:           cfg.ResolveExecTimeout(),
 		CaptureRetentionHours: cfg.ResolveCaptureRetention(),
-		ImageLister:           func() ([]string, error) { return dockerBe.ListImages(context.Background()) },
+		EnsureDeployed: func(ctx context.Context, machine, trigger string) error {
+			rm, ok := namedBackends[machine]
+			if !ok || rm == nil {
+				return fmt.Errorf("machine %q not declared", machine)
+			}
+			return rm.EnsureDeployed(ctx, deploy.Trigger(trigger))
+		},
+		ImageLister: func() ([]string, error) { return dockerBe.ListImages(context.Background()) },
 	})
 	if err != nil {
 		fatal("orchestrator: %v", err)

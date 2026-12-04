@@ -1,0 +1,11 @@
+[PASS] T-1 pre absent shape (no conn.json) $SRV_DIR/conn-default.json
+[PASS] T-1 mode companion ≤60s 6s mode=companion
+[PASS] T-1 server binary installed $SRV_DIR/install-default
+[PASS] T-1 conn.json 0600 0o600
+[PASS] T-1 async exec accepted cp-1796368916319560137
+[PASS] T-1 async completes on deployed companion state=dead out=deployed-1796368916
+
+[PASS] T-1 audit row companion_deploy:boot 
+
+PASS_COUNT=7 FAIL_COUNT=0
+T-1 BOOT DEPLOY TRUTH HOLDS

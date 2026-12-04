@@ -34,6 +34,17 @@ type Target struct {
 	User   string `yaml:"user,omitempty"`
 	Key    string `yaml:"key,omitempty"`
 	OSType string `yaml:"os_type"`
+
+	// CompanionAutoDeploy opts this machine OUT of unattended server
+	// deployment (task e2994cbd D-42). Default is ON (the feature-first
+	// ruling); declare true to keep a machine human-pinned (the old D-13
+	// posture, per-machine).
+	CompanionAutoDeploy *bool `yaml:"companion_auto_deploy,omitempty"`
+}
+
+// AutoDeploy resolves the knob (nil = ON, the unattended default).
+func (t Target) AutoDeploy() bool {
+	return t.CompanionAutoDeploy == nil || *t.CompanionAutoDeploy
 }
 
 // Axis returns the target's axis name (default "ssh").

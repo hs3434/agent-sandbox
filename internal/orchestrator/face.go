@@ -76,6 +76,23 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 	if async {
 		af, ok := be.(asyncExecFace)
 		if !ok {
+			// unattended lazy fallback (task e2994cbd, D-42): absent/stale
+			// companion on an opted-IN machine → deploy first, retry once.
+			// C-19: machines with running handles defer the swap (the reaper
+			// needs the old server alive to report their deaths) — deploy is
+			// only triggered when nothing is in flight.
+			if o.ensureDeploy != nil && o.machineRunningHandles(target) == 0 {
+				if derr := o.ensureDeploy(ctx, target, "lazy"); derr != nil {
+					return nil, fmt.Errorf("machine %q: companion absent and unattended deploy failed: %w", target, derr)
+				}
+				af2, ok2 := be.(asyncExecFace)
+				if ok2 {
+					af = af2
+					ok = ok2
+				}
+			}
+		}
+		if !ok {
 			return nil, fmt.Errorf("machine %q does not support async exec (thin mode is blocking-only; async needs an active companion)", target)
 		}
 		h, err := af.ExecAsync(ctx, id, cmd)
@@ -322,6 +339,17 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 		row := map[string]any{}
 		if h, ok := be.(interface{ Health() string }); ok {
 			row["state"] = h.Health()
+		}
+		// companion channel L2 state (task e2994cbd, D-44 honesty): the
+		// bridge can drop and redial within one status poll — mode flips
+		// back before anyone sees the gap, so the raw channel state and
+		// its last error ride the row as facts, not inference.
+		if c, ok := be.(interface{ CompanionChannel() (string, string) }); ok {
+			cs, ce := c.CompanionChannel()
+			row["companion_channel"] = cs
+			if ce != "" {
+				row["companion_channel_err"] = ce
+			}
 		}
 		// machine mode enum (T2, D-01/D-29). Marshal to string HERE — the
 		// renderer compares string constants and MachineMode is a distinct
@@ -825,6 +853,24 @@ func (o *Orchestrator) PathDurable(machine, path string) bool {
 }
 
 // routing ----------------------------------------------------------------
+
+// machineRunningHandles counts ledger rows in state running for a machine
+// (C-19 guard: the lazy swap defers while async work is in flight — the
+// old server must stay alive to report those deaths honestly).
+func (o *Orchestrator) machineRunningHandles(machine string) int {
+	envID := o.idFor(machine)
+	rows, err := o.store.ListHandles(envID)
+	if err != nil {
+		return 0 // ledger unavailable: allow deploy (worst case is honest exit_unknown rows)
+	}
+	n := 0
+	for _, h := range rows {
+		if h.State == "running" {
+			n++
+		}
+	}
+	return n
+}
 
 func (o *Orchestrator) backendFor(name string) any {
 	if be, ok := o.backends[name]; ok {

@@ -357,7 +357,12 @@ func (b *Backend) zombieForTest(machine string) {
 }
 
 func shellQuotePOSIX(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\'"'"'\'`) + "'"
+	// POSIX single-quote escape: close the quoted run, escape a literal
+	// quote, reopen — '\'' is the portable form. The previous shape
+	// (`\'"'"'\'`) emitted a stray backslash that corrupted embedded
+	// quotes (awk '{print $1}' became unquoted and the hash probe died
+	// with exit 2 — found by the deploy e2e, task e2994cbd).
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func clipStr(s string) string {

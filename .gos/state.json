@@ -4,129 +4,125 @@
   "level": 2,
   "current_stage": "DONE",
   "completed_stages": [
+    "INTENT",
     "THINK",
     "PLAN",
     "VERIFY"
   ],
   "intent": {
-    "summary": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real output via file.read RPC; async_kill tool (grammar-dispatched disposal: docker Kill / companion kill RPC / typed refusal for build+shell); output retention sweep — age-based cleanup of capture files on both axes",
+    "summary": "unattended companion deployment: daemon self-deploys sandboxd-server over existing ssh channel (absent/stale/version-mismatch auto-deploy), superseding D-13 semi-auto + D-15 pin gate; installs still land audit rows (hash+actor=daemon) for future trust backfill; plus transport-level disconnect injection (kill local ssh -W bridge) closing the T4 legacy truth",
     "confirmed": true,
     "confirmation": {
       "mode": "headless-auto",
-      "ts": "2026-12-03T06:19:23.393Z"
+      "ts": "2026-12-04T06:06:01.536Z"
     }
   },
   "approvals": {
-    "THINK": "2026-12-03T08:52:39.809Z",
-    "ARCHIVE": "2026-12-03T10:18:06.273Z"
+    "THINK": "2026-12-04T06:13:22.148Z",
+    "PLAN": "2026-12-04T06:14:07.762Z"
   },
-  "spec_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/spec.md",
-  "plan_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/plan.md",
+  "spec_path": ".gos/task/e2994cbd/spec.md",
+  "plan_path": ".gos/task/e2994cbd/plan.md",
   "project": false,
   "requirements": [
     {
       "id": "R-01",
-      "text": "companion-axis output capture: server-side stdout/stderr persistence for async handles, async_read returns real outpu...",
+      "text": "unattended companion deployment: daemon self-deploys sandboxd-server over existing ssh channel (absent/stale/version-...",
       "phase": null,
       "level": 2
     }
   ],
   "decisions": [
     {
-      "id": "D-38",
-      "title": "output capture retention: age sweep 24h default via capture_retention_hours, knob delivered to companion via handshake f",
-      "rationale": "capture files must outlive proc rows (10min GC would evaporate output); age sweep keeps disk bounded on both long-lived machines; LRU unpredictable; no-GC is unbounded growth",
+      "id": "D-42",
+      "title": "unattended companion deployment (supersedes D-13/D-15)",
       "status": "covered",
-      "covered": true,
-      "source": "spec.md"
+      "covered": true
     },
     {
-      "id": "D-39",
-      "title": "companion capture read = new file.tail RPC (max_bytes from end, server-side clamp+containment), daemon clips 64KB tail s",
-      "rationale": "whole-file read hits the 10MB frame ceiling and wastes bandwidth; write-time rolling truncate breaks axis symmetry",
+      "id": "D-43",
+      "title": "version-swap cleanup chain: shutdown RPC -> pid kill -> user-scoped kill",
       "status": "covered",
-      "covered": true,
-      "source": "spec.md"
+      "covered": true
     },
     {
-      "id": "D-40",
-      "title": "async_kill strict grammar dispatch: docker/companion real kill, shell:* -> shell_remove pointer, bld-* typed refusal (no",
-      "rationale": "kill semantics must not hide destructive actions (container removal) nor duplicate shell_remove",
+      "id": "D-44",
+      "title": "transport-level disconnect injection via local ssh -W bridge kill (T4 oracle)",
       "status": "covered",
-      "covered": true,
-      "source": "spec.md"
-    },
-    {
-      "id": "D-41",
-      "title": "companion capture on by default, no opt-out — symmetric with docker axis, forgotten-output is recoverable",
-      "rationale": "opt-in fails exactly the way 'forgotten handle leaves management' fails; opt-out protects a nonexistent scenario",
-      "status": "covered",
-      "covered": true,
-      "source": "spec.md"
+      "covered": true
     }
   ],
   "observable_truths": [
     {
       "id": "T-1",
-      "text": "companion/docker async capture: zero-redirect output read back via async_read (tail-clipped); zero-byte captures note honestly",
+      "text": "boot deploy absent-machine: fresh path -> server installed+started -> companion mode <=60s, audit row trigger=boot",
       "verified": true,
       "evidence": {
-        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
-        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
-        "replay": true
+        "command": "python3 /tmp/opencode/e2e/unattended.py",
+        "output_excerpt": "PASS_COUNT=7 FAIL_COUNT=0, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/boot_final.log",
+        "manual": true
       }
     },
     {
       "id": "T-2",
-      "text": "repeat async_read stable; mid-run read shows partial output (progress-poll shape)",
+      "text": "version swap stale-machine: old server gracefully replaced, ping reports current proto_version, no orphan",
       "verified": true,
       "evidence": {
-        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
-        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
-        "replay": true
+        "command": "python3 /tmp/opencode/e2e/unattended_swap.py",
+        "output_excerpt": "PASS_COUNT=13 FAIL_COUNT=0, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/swap_final.log",
+        "manual": true
       }
     },
     {
       "id": "T-3",
-      "text": "async_kill strict dispatch: docker/companion real kill, shell:*/bld-* typed refusals, already_dead idempotent, unknown -> not_found; death events honest (signaled, no exit_unknown race)",
+      "text": "corrupt-orphan recovery: conn.json corrupted + old server live -> cleanup chain -> new server up, conn.json 0600",
       "verified": true,
       "evidence": {
-        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
-        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
-        "replay": true
+        "command": "python3 /tmp/opencode/e2e/unattended_swap.py",
+        "output_excerpt": "T-3 conn.json refreshed (parses, current proto) proto=1.0.0 PASS, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/swap_final.log",
+        "manual": true
       }
     },
     {
       "id": "T-4",
-      "text": "retention sweep: expired capture deleted, running handles exempt, post-sweep read answers output_unavailable honestly",
+      "text": "transport injection: ssh -W bridge killed mid-exec -> error carries handle_id, disconnected <=15s, reconnect <5s, handle waitable",
       "verified": true,
       "evidence": {
-        "command": "[\"python3\",\"/tmp/opencode/e2e/capture_kill.py\"]",
-        "output_excerpt": "PASS_COUNT=19 FAIL_COUNT=0",
-        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/e2e-capture-kill.txt",
-        "replay": true
+        "command": "python3 /tmp/opencode/e2e/unattended_bridgekill.py",
+        "output_excerpt": "PASS_COUNT=6 FAIL_COUNT=0, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/t4c.log",
+        "manual": true
       }
     },
     {
       "id": "T-5",
-      "text": "winbuild real-machine full chain: companion capture + file.tail + async_kill(cp-*) + capture field",
+      "text": "lazy fallback + attempt cap: failed boot deploy retried on demand, capped honestly parked failed(reason)",
       "verified": true,
       "evidence": {
-        "command": "[\"python3\",\"/tmp/opencode/e2e/win_capture_kill.py\"]",
-        "output_excerpt": "PASS_COUNT=9 FAIL_COUNT=0",
-        "artifact_path": ".gos/archive/2026-12-03-v1.0.0-task-companion-axis-output-capture-/task/472d263d/evidence/winbuild-round.txt",
-        "replay": true
+        "command": "python3 /tmp/opencode/e2e/unattended_lazy.py",
+        "output_excerpt": "PASS_COUNT=8 FAIL_COUNT=0, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/t5b.log",
+        "manual": true
+      }
+    },
+    {
+      "id": "T-6",
+      "text": "opt-out: auto_deploy=false machine untouched, status honest thin, deployer idle",
+      "verified": true,
+      "evidence": {
+        "command": "python3 /tmp/opencode/e2e/unattended_lazy.py",
+        "output_excerpt": "T-6 opt-out: mode thin (honest) thin PASS, exit code 0",
+        "artifact_path": ".gos/task/e2994cbd/artifacts/t5b.log",
+        "manual": true
       }
     }
   ],
   "gaps": [],
   "activation_source": "headless",
-  "task_head": "472d263d5ad38bd2b94cec3619bccdc11bd5282f",
-  "checkpoints": [],
-  "spec_gate_version": 3,
-  "spec_sha256": "654c48dddfcf32b7ab25a4832ca736530c2ad98a675f1bf3ac70f5825a4fa7b0",
-  "completed_at": "2026-12-03T10:18:07.362Z"
+  "task_head": "e2994cbd0479faf02152f121505761d5b84f0f69",
+  "spec_gate_version": 2,
+  "spec_sha256": "bd9aab67d64fb8444aa3670e1b99a86c0e198dadfc14189670a40a1a685461d2"
 }
