@@ -226,9 +226,18 @@ func (d *Deployer) run(ctx context.Context, machine string, trigger Trigger, md 
 	}
 
 	// Upload (C-18: sftpWrite is already tmp+rename — binary-safe path).
+	// Windows: a freshly killed exe's file handle lingers briefly — one
+	// grace-and-retry keeps the swap honest instead of parking on a lock
+	// the OS is about to release (win real-machine round, task e2994cbd).
 	md.state = StateUploading
 	if err := d.transport.UploadBinary(ctx, machine, remoteBin, data); err != nil {
-		return d.fail(machine, trigger, wantHash, "upload: "+err.Error())
+		if osName == "windows" {
+			time.Sleep(3 * time.Second)
+			err = d.transport.UploadBinary(ctx, machine, remoteBin, data)
+		}
+		if err != nil {
+			return d.fail(machine, trigger, wantHash, "upload: "+err.Error())
+		}
 	}
 
 	// Verify remote-side hash (C-17: local hash alone is not trust).
@@ -288,7 +297,11 @@ func (d *Deployer) swapOut(ctx context.Context, machine string) error {
 	}
 	log.Printf("deploy %q: swap tier1 failed, trying tier2 (conn.json pid)", machine)
 	// Tier 2: pid from conn.json (discovery may name a live server the
-	// channel can't reach — transport dead, process alive).
+	// channel can't reach — transport dead, process alive). The pid kill
+	// is NOT trusted as done (win real-machine lesson, task e2994cbd:
+	// conn.json can lag the actual listener — a second server holds the
+	// exe lock and the upload rename dies). After the pid kill, verify
+	// NO sandboxd-server process remains; any survivor drops to tier 3.
 	home, err := d.transport.HomeDir(ctx, machine)
 	if err == nil && home != "" {
 		connPath := companion.ConnPath(home, d.cfg.OwnerID)
@@ -302,11 +315,10 @@ func (d *Deployer) swapOut(ctx context.Context, machine string) error {
 				}
 				_, _, _ = d.transport.Exec(ctx, machine, kill, d.cfg.ProbeTimeout)
 				time.Sleep(1 * time.Second)
-				if pidStillAlive(ctx, machine, osName, pid, d) {
-					log.Printf("deploy %q: tier2 kill did not land on pid %s — falling to tier3", machine, pid)
-				} else {
+				if !anyServerProcess(ctx, machine, osName, d) {
 					return nil
 				}
+				log.Printf("deploy %q: swap tier2 pid %s down but server processes remain — falling to tier3", machine, pid)
 			} else {
 				log.Printf("deploy %q: swap tier2 no pid in conn.json — falling to tier3", machine)
 			}
@@ -370,11 +382,16 @@ func pidCmd(osName, connPath string) string {
 func startCmd(osName, home, ownerID, remoteBin string) string {
 	installDir := companion.InstallDir(home, ownerID)
 	if osName == "windows" {
-		// schtasks: create (overwrite) + run + verify process exists.
+		// schtasks: create (overwrite) + run, session-detached (verified
+		// lesson: Start-Process children die with the ssh session, schtasks
+		// task sessions survive). PowerShell stdin-script syntax: `;`
+		// sequencer and $null casts — the cmd.exe shapes (>nul, `&`
+		// sequencing) fail to parse in PS 5.1 and the whole chain died
+		// silently (win real-machine round, task e2994cbd).
 		task := "sbxd-server"
 		exe := strings.ReplaceAll(remoteBin, "/", "\\")
 		return fmt.Sprintf(
-			`schtasks /Delete /TN %s /F >nul 2>&1 & schtasks /Create /TN %s /TR "%s -owner_id %s" /SC MINUTE /F >nul & schtasks /Run /TN %s >nul`,
+			`schtasks /Delete /TN %s /F 2>$null; schtasks /Create /TN %s /TR "%s -owner_id %s" /SC MINUTE /F | Out-Null; schtasks /Run /TN %s | Out-Null; Write-Output started`,
 			task, task, exe, ownerID, task)
 	}
 	_ = installDir
@@ -425,6 +442,23 @@ func pidStillAlive(ctx context.Context, machine, osName, pid string, d *Deployer
 		return false
 	}
 	return strings.Contains(out, "alive")
+}
+
+// anyServerProcess reports whether ANY sandboxd-server process remains on
+// the machine — the tier2 exit gate (the conn.json pid can lag reality).
+func anyServerProcess(ctx context.Context, machine, osName string, d *Deployer) bool {
+	cmd := "pgrep -f '[s]andboxd-server' 2>/dev/null"
+	if osName == "windows" {
+		cmd = `powershell -NoProfile -Command "if (Get-Process sandboxd-server -ErrorAction SilentlyContinue) { Write-Output yes } else { Write-Output no }"`
+	}
+	out, exit, err := d.transport.Exec(ctx, machine, cmd, d.cfg.ProbeTimeout)
+	if err != nil || exit != 0 {
+		return false // probe failed: assume clear, tier3 sweep will catch strays
+	}
+	if osName == "windows" {
+		return strings.Contains(strings.ToLower(out), "yes")
+	}
+	return strings.TrimSpace(out) != ""
 }
 
 // parseConnPID extracts the pid from a dumped conn.json (client-side).

@@ -85,7 +85,11 @@ func (t *deployTransport) HomeDir(ctx context.Context, machine string) (string, 
 	go func() {
 		var cmd string
 		if t.osOf(machine) == "windows" {
-			cmd = "powershell -NoProfile -Command \"Write-Output $env:USERPROFILE\""
+			// the windows exec channel is a powershell stdin-script (no
+			// PTY interference) — cmd.exe %VAR% syntax arrives unexpanded,
+			// the PS env drive is the honest form (win real-machine round,
+			// task e2994cbd: %USERPROFILE% echoed back verbatim).
+			cmd = "Write-Output $env:USERPROFILE"
 		} else {
 			cmd = "echo $HOME"
 		}
@@ -97,7 +101,13 @@ func (t *deployTransport) HomeDir(ctx context.Context, machine string) (string, 
 		if r.err != nil || r.exit != 0 {
 			return "", fmt.Errorf("home probe: exit=%d err=%v out=%q", r.exit, r.err, strings.TrimSpace(r.out))
 		}
-		return strings.TrimSpace(strings.Trim(strings.TrimSpace(r.out), "\r")), nil
+		home := strings.TrimSpace(strings.Trim(strings.TrimSpace(r.out), "\r"))
+		// a usage banner or prompt noise means the probe shape is wrong —
+		// refuse rather than build install paths on garbage
+		if t.osOf(machine) == "windows" && (home == "" || strings.Contains(home, " ") || !strings.Contains(home, ":\\")) {
+			return "", fmt.Errorf("home probe returned non-path %q", home)
+		}
+		return home, nil
 	case <-hctx.Done():
 		return "", fmt.Errorf("home probe: hard ceiling %v exceeded (machine exec wedged)", t.probeTo+10*time.Second)
 	}

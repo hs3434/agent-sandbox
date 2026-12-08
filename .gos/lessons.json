@@ -16,6 +16,22 @@
       "text": "windows daemon must be launched session-detached (WMI Win32_Process.Create proven on winbuild): a process started inside an ssh session dies with the session, which masqueraded as a transport bug for an hour",
       "tags": [],
       "origin": "v2"
+    },
+    {
+      "id": "7c3db4d8cb236b60",
+      "at": "2026-12-08",
+      "type": "project",
+      "text": "windows exec channel is powershell stdin-script: the command rides stdin, never argv — appending it as a quoted argv element makes powershell print the usage banner as output (deploy win real-machine round, e2994cbd)",
+      "tags": [],
+      "origin": "v2"
+    },
+    {
+      "id": "ee160f4777466d29",
+      "at": "2026-12-08",
+      "type": "project",
+      "text": "windows swap chain: cmd.exe syntax (nul redirects, ampersand sequencing) fails silently in powershell stdin scripts — use semicolons and Out-Null; conn.json pid can lag the real listener so tier2 must verify no server process remains before skipping tier3; fresh-killed exe locks linger about 3s so upload retries once (e2994cbd)",
+      "tags": [],
+      "origin": "v2"
     }
   ],
   "audit": [
@@ -45,7 +61,25 @@
       "prev": "613d58c5",
       "new_id": "8badf27ab0390a7c",
       "self": "23e21431"
+    },
+    {
+      "at": "2026-12-08T01:16:18.888Z",
+      "what": "add",
+      "why": "add project lesson",
+      "tty_derived": false,
+      "prev": "23e21431",
+      "new_id": "7c3db4d8cb236b60",
+      "self": "ee4c4e6f"
+    },
+    {
+      "at": "2026-12-08T01:16:22.100Z",
+      "what": "add",
+      "why": "add project lesson",
+      "tty_derived": false,
+      "prev": "ee4c4e6f",
+      "new_id": "ee160f4777466d29",
+      "self": "8f0e2625"
     }
   ],
-  "chain_head": "23e21431"
+  "chain_head": "8f0e2625"
 }

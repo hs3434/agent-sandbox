@@ -279,18 +279,31 @@ func (b *Backend) Exec(ctx context.Context, machine, cmd string, opts ...ExecOpt
 	}
 
 	var sh string
-	if st.target.OSType == "windows" {
-		// PowerShell stdin-script mode: no PTY interference (Python parity)
+	windowsMode := st.target.OSType == "windows"
+	if windowsMode {
+		// PowerShell stdin-script mode: no PTY interference (Python parity).
+		// The script rides stdin — appending it as an argv element makes
+		// powershell treat it as a positional parameter and print the usage
+		// banner as stdout (win real-machine round, task e2994cbd: every
+		// deploy exec read usage text as command output).
 		sh = "powershell.exe -NoLogo -NoProfile -Command -"
 	} else {
 		sh = "/bin/sh -c"
 	}
 	sshCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	wrapped := sh + " " + shellQuotePOSIX(cmd)
+	var wrapped string
+	if windowsMode {
+		wrapped = sh
+	} else {
+		wrapped = sh + " " + shellQuotePOSIX(cmd)
+	}
 	ecmd := exec.CommandContext(sshCtx, "ssh", append(b.sshBaseArgs(st), wrapped)...)
 	ecmd.Cancel = func() error { return ecmd.Process.Kill() } // hard kill on expiry
 	ecmd.WaitDelay = 2 * time.Second                          // close pipes even if ssh lingers
+	if windowsMode {
+		ecmd.Stdin = strings.NewReader(cmd + "\nexit\n")
+	}
 	var out, errBuf bytes.Buffer
 	ecmd.Stdout = &out
 	ecmd.Stderr = &errBuf
