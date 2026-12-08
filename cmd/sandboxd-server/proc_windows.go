@@ -31,11 +31,34 @@ var onShutdownRequest func()
 // shutdown method — windows has no self-signal, unix kills itself).
 func requestShutdown() { requestShutdownHook() }
 
+// shellFor returns the async wrapper shell: powershell.exe from System32 —
+// the bare-machine default (D-45, user ruling 2026-12-08: the Git Bash path
+// is silenced; "not installed by default" was the whole defect). PS ships
+// with every windows since 7, so every bare host runs async. Empty = not
+// found (Server Core without PS is not a real configuration) → exec_async
+// answers unsupported_typed instead of forking blind.
+func shellFor() (string, shellKind) {
+	const ps = `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
+	if companion.FileExists(ps) {
+		return ps, shellPowerShell
+	}
+	return "", shellNone
+}
+
 // forkAsyncChild starts the wrapper shell detached (D-32): windows has no
 // setsid/process groups — the child is plain, and postForkChild wraps it in
-// a Job Object (kill tree + orphan guard live there).
-func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
-	pc := exec.Command(shell, "-c", wrapped)
+// a Job Object (kill tree + orphan guard live there). POSIX shells take
+// `-c <script>`; powershell takes `-NoProfile -NonInteractive
+// -ExecutionPolicy Bypass -Command <script>` (profile loading would run
+// user dot-sourcing inside the daemon's children; -NonInteractive keeps a
+// hung cmd from waiting on a prompt no one can answer).
+func forkAsyncChild(shell string, kind shellKind, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
+	var pc *exec.Cmd
+	if kind == shellPowerShell {
+		pc = exec.Command(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped)
+	} else {
+		pc = exec.Command(shell, "-c", wrapped)
+	}
 	if stdout != nil {
 		// capture plane (D-41): same contract as the unix twin — per-launch
 		// pipe into the disk drain, C-11 read-to-EOF semantics.
@@ -47,18 +70,6 @@ func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*ex
 	}
 	go func() { _ = pc.Wait() }()
 	return pc, nil
-}
-
-// shellFor returns the async wrapper shell: Git Bash's sh — the winbuild
-// reality (no WSL guarantee, no POSIX sh otherwise). Empty string = not
-// found, exec_async answers unsupported_typed instead of forking blind.
-func shellFor() string {
-	for _, c := range []string{`C:\Program Files\Git\usr\bin\sh.exe`, `C:\Program Files\Git\bin\sh.exe`} {
-		if companion.FileExists(c) {
-			return c
-		}
-	}
-	return ""
 }
 
 // postForkChild wraps the child in a fresh Job Object (D-32): kill =

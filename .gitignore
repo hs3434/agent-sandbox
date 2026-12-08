@@ -2,3 +2,6 @@ docs/business/
 .tmp-e2e/
 .tmp-win/
 sandboxd
+
+sandboxd-server
+sandboxd-server.exe

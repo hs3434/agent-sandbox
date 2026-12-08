@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -168,8 +169,20 @@ func TestDeployAbsentMachine(t *testing.T) {
 
 func TestDeploySkipWhenCurrent(t *testing.T) {
 	tr := &fakeTransport{os: "linux", home: "/home/u", pingAlive: true, pingProto: companion.ProtoVersion}
+	// stage the remote hash = the embedded asset's hash: classify must
+	// skip on binary equality, not proto equality (the W-T1 lesson — a
+	// same-proto different-binary server must NOT skip). The hash exec
+	// extracts the path from hashCmd, so stage per-path via a hash
+	// function over whatever path arrives: simplest is to pre-answer any
+	// sha256sum exec with the asset hash through hashes keyed by the
+	// path installPaths computes.
+	want := LocalHash([]byte(testBin))
+	home := "/home/u"
+	dir := companion.InstallDir(home, "default")
+	tr.hashes = map[string]string{
+		filepath.ToSlash(filepath.Join(dir, "sandboxd-server")): want,
+	}
 	d, rows := newTestDeployer(t, tr)
-
 	if err := d.Ensure(context.Background(), "m1", TriggerBoot); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
@@ -179,6 +192,29 @@ func TestDeploySkipWhenCurrent(t *testing.T) {
 	last := (*rows)[len(*rows)-1]
 	if last.Outcome != "skip-current" {
 		t.Fatalf("outcome=%s want skip-current", last.Outcome)
+	}
+}
+
+func TestDeploySwapOnSameProtoDifferentBinary(t *testing.T) {
+	// The W-T1 regression: a live proto-current server whose binary hash
+	// differs from the embedded asset must swap, not skip. Proto equality
+	// alone is not currency (C-17's binary truth).
+	tr := &fakeTransport{os: "linux", home: "/home/u", pingAlive: true, pingProto: companion.ProtoVersion, shutdownOK: true}
+	home := "/home/u"
+	dir := companion.InstallDir(home, "default")
+	tr.hashes = map[string]string{
+		filepath.ToSlash(filepath.Join(dir, "sandboxd-server")): "deadbeef00000000",
+	}
+	d, rows := newTestDeployer(t, tr)
+	if err := d.Ensure(context.Background(), "m1", TriggerBoot); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	if len(tr.uploads) == 0 {
+		t.Fatal("same-proto different-binary server must be re-uploaded (swap), got 0 uploads")
+	}
+	last := (*rows)[len(*rows)-1]
+	if last.Outcome != "deployed" {
+		t.Fatalf("outcome=%s want deployed (swap path), got rows: %+v", last.Outcome, *rows)
 	}
 }
 

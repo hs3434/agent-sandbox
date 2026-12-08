@@ -207,17 +207,32 @@ func (d *Deployer) run(ctx context.Context, machine string, trigger Trigger, md 
 	log.Printf("deploy %q: paths resolved bin=%s home=%s", machine, remoteBin, home)
 
 	// Classify: is a server already there, and is it CURRENT?
+	// Currency is the binary's real sha256 (C-17 vocabulary), not the
+	// protocol version: a live proto-1.0.0 server with a different binary
+	// (new wrapper, new logic — same wire contract) must still swap. The
+	// first cut compared proto only and a same-proto upgrade sat skipped
+	// forever (W-T1, powershell task): the audit row even logged the WANT
+	// hash as if it were the remote's.
 	proto, alive := d.transport.CompanionPing(ctx, machine)
 	if alive {
-		if proto == companion.ProtoVersion {
+		remoteHash := ""
+		if hout, hexit, herr := d.transport.Exec(ctx, machine, hashCmd(osName, remoteBin), d.cfg.ProbeTimeout); herr == nil && hexit == 0 {
+			remoteHash = firstHashToken(hout)
+		}
+		if remoteHash == wantHash {
 			d.audit(AuditRow{Trigger: trigger, Machine: machine, SHA256: wantHash, Actor: "daemon", Outcome: "skip-current", At: now()})
 			return nil // already current — nothing to do
 		}
-		// live but OLD: swap window (spec §3.2.3, D-43 chain)
+		// live but OLD (proto mismatch OR binary drift): swap window
+		// (spec §3.2.3, D-43 chain)
 		if err := d.swapOut(ctx, machine); err != nil {
 			return d.fail(machine, trigger, wantHash, "swap: "+err.Error())
 		}
-		d.audit(AuditRow{Trigger: TriggerUpgrade, Machine: machine, SHA256: wantHash, Actor: "daemon", Outcome: "old-stopped", Detail: "proto " + proto + " -> " + companion.ProtoVersion, At: now()})
+		detail := "binary drift"
+		if proto != companion.ProtoVersion {
+			detail = "proto " + proto + " -> " + companion.ProtoVersion
+		}
+		d.audit(AuditRow{Trigger: TriggerUpgrade, Machine: machine, SHA256: wantHash, Actor: "daemon", Outcome: "old-stopped", Detail: detail, At: now()})
 	} else {
 		// dead/absent: still clear any orphan holding the port (corrupt
 		// discovery + live process, T-3's shape) — chain tolerates nothing

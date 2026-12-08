@@ -288,6 +288,25 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// psQuote PowerShell single-quote for wrapper paths — the PS single-quoted
+// string has exactly one escape: a doubled quote is a literal quote. No
+// backslash dance (POSIX `'\”` is a syntax error here).
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// shellKind distinguishes the two wrapper dialects the windows server may
+// drive: POSIX sh (Git Bash, the proven path) and powershell (bare-OS
+// default, D-45). Unix twins always answer shellPOSIXSh — the exit-code
+// contract per kind lives in each platform's shellFor/forkAsyncChild.
+type shellKind int
+
+const (
+	shellNone       shellKind = iota // no wrapper found — typed refusal stays honest
+	shellPOSIXSh                     // Git Bash sh.exe -c (unix: /bin/sh -c)
+	shellPowerShell                  // powershell.exe -NoProfile -NonInteractive -Command
+)
+
 // ownerFromHandshake extracts the declaring machine (best effort — request
 // params carry it; the handshake's owner_id is the fallback).
 func ownerFromHandshake(msg *protocol.Message) string {
@@ -335,14 +354,36 @@ func dispatch(msg *protocol.Message) *protocol.Response {
 		// natural death is exited(N), not exit_unknown. D-32: unix forks
 		// setsid'd (kill = -pgid), windows wraps a Job Object post-fork.
 		exitPath := sup.ExitFilePath(h)
-		wrapped := fmt.Sprintf(`%s
+		shell, shellKind := shellFor()
+		var wrapped string
+		if shellKind == shellPowerShell {
+			// PS-native exit contract (D-45): same file vocabulary the
+			// reaper already parses ("7" → exited(7), "sig:9" →
+			// signaled(9)). $LASTEXITCODE is the native process exit code;
+			// >128 encodes death-by-signal as sig:(N-128), byte-identical
+			// to the POSIX branch's vocabulary. UTF-8 console encoding at
+			// wrapper start keeps capture logs ASCII-honest (PS 5.1
+			// defaults to the OEM codepage — the GBK mojibake lesson,
+			// fixed at the source). The contract file carries only
+			// digits/sig: — encoding-neutral content. Set-Content without
+			// -Encoding on PS 5.1 writes ASCII for pure-ASCII payloads,
+			// which the reaper's TrimSpace+digits parse reads fine.
+			wrapped = fmt.Sprintf(`[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+%s
+if ($LASTEXITCODE -eq $null) { $__sb_code = 0 } else { $__sb_code = $LASTEXITCODE }
+if ($__sb_code -gt 128) { Set-Content -LiteralPath %s -Value ("sig:" + ($__sb_code - 128)) -NoNewline } else { Set-Content -LiteralPath %s -Value $__sb_code -NoNewline }`, cmd, psQuote(exitPath), psQuote(exitPath))
+		} else {
+			// POSIX branch: retained for the unix twin's shared builder
+			// (windows never reaches it after D-45 — shellFor answers PS
+			// or nothing).
+			wrapped = fmt.Sprintf(`%s
 __sb_code=$?
 if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$__sb_code" > %s; fi`, cmd, shQuote(exitPath), shQuote(exitPath))
-		shell := shellFor()
+		}
 		if shell == "" {
 			sup.Remove(h) // row without a process is a lie — roll back
 			resp.Error = &protocol.ProtoError{Code: "unsupported_typed",
-				Message: "no POSIX shell found (Git Bash expected on windows); exec_async stays thin here"}
+				Message: "no wrapper shell found (needs Git Bash or Windows PowerShell); exec_async stays thin here"}
 			break
 		}
 		// capture plane (D-41 default-on): stdout+stderr land in
@@ -355,7 +396,7 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 		if capErr == nil {
 			capStdout, capStderr, capCloser = captureDrain(capFile)
 		}
-		pc, err := forkAsyncChild(shell, wrapped, capStdout, capStderr)
+		pc, err := forkAsyncChild(shell, shellKind, wrapped, capStdout, capStderr)
 		if err != nil {
 			if capCloser != nil {
 				capCloser() // no child will write: retire the pipe+drain

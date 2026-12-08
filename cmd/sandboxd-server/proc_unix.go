@@ -23,7 +23,7 @@ func requestShutdown() { requestShutdownHook() }
 // forkAsyncChild starts the wrapper shell detached (D-32): unix = setsid'd
 // new process group — the daemon's kill path reaches the whole family via
 // -pgid.
-func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
+func forkAsyncChild(shell string, kind shellKind, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
 	pc := exec.Command(shell, "-c", wrapped)
 	pc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if stdout != nil {
@@ -41,8 +41,9 @@ func forkAsyncChild(shell string, wrapped string, stdout, stderr io.Writer) (*ex
 	return pc, nil
 }
 
-// shellFor returns the async wrapper shell (POSIX sh on every unix).
-func shellFor() string { return "/bin/sh" }
+// shellFor returns the async wrapper shell (POSIX sh on every unix —
+// kind is always shellPOSIXSh; the windows twin carries the PS branch).
+func shellFor() (string, shellKind) { return "/bin/sh", shellPOSIXSh }
 
 // postForkChild is the per-platform hook after a successful fork (windows:
 // wrap the child in a Job Object — unix: nothing).

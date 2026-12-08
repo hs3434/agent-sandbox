@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Change windows companion async wrapper to powershell-only: the server probes System32 powershell.exe instead of Git Bash sh, the exit-code contract moves to LASTEXITCODE writing the same exited/sig file vocabulary, the wrapper sets UTF-8 console encoding at start, and the fork arguments switch to the NoProfile NonInteractive ExecutionPolicy Bypass form (D-45) [2026-12-08]
+
 - Add windows real-machine proof for unattended companion deployment: boot deploy installs the embedded server session-detached via schtasks and flips companion in 7s, the version-swap chain replaces a stale proto server with the conn.json pid kill, and killing the local ssh -W bridge mid-exec surfaces an honest disconnected state with recovery and an intact handle (D-42/D-43/D-44) [2026-12-08]
 
 - Add unattended companion deployment with embedded dual-platform server binaries, boot scan plus lazy fallback, per-machine singleflight with attempt cap, a three-tier version-swap cleanup chain, and a companion_auto_deploy opt-out knob defaulting on (D-42/D-43/D-44/R-01) [2026-12-04]

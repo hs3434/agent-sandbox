@@ -25,3 +25,5 @@
 {"ts":"2026-12-04T07:31:43.855Z","path":".gos/task/e2994cbd/artifacts/t5b.log","head":"daf70a51f48092cfeeebd91468519008f12c8edb"}
 {"ts":"2026-12-08T01:15:42.518Z","path":".gos/task/e2994cbd/artifacts/win_t4_bridge.log","head":"de38ef4ab92831eb5a5ded094cedf1116c1c7159"}
 {"ts":"2026-12-08T01:15:55.864Z","path":".gos/task/e2994cbd/artifacts/win_t1_boot.log","head":"de38ef4ab92831eb5a5ded094cedf1116c1c7159"}
+{"ts":"2026-12-08T06:03:58.302Z","path":".gos/task/139f297d/spec.md","head":"a62aab1e37d92a03c281224322f0a7970e216bad","adopted":true}
+{"ts":"2026-12-08T06:04:01.248Z","path":".gos/task/139f297d/plan.md","head":"a62aab1e37d92a03c281224322f0a7970e216bad","adopted":true}

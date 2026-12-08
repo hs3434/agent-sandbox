@@ -6,126 +6,133 @@
   "completed_stages": [
     "INTENT",
     "THINK",
-    "PLAN",
+    "BUILD",
     "VERIFY"
   ],
   "intent": {
-    "summary": "unattended companion deployment: daemon self-deploys sandboxd-server over existing ssh channel (absent/stale/version-mismatch auto-deploy), superseding D-13 semi-auto + D-15 pin gate; installs still land audit rows (hash+actor=daemon) for future trust backfill; plus transport-level disconnect injection (kill local ssh -W bridge) closing the T4 legacy truth",
+    "summary": "win companion async shell: powershell default (drop gitbash dependency)",
     "confirmed": true,
     "confirmation": {
       "mode": "headless-auto",
-      "ts": "2026-12-04T06:06:01.536Z"
+      "ts": "2026-12-08T03:36:35.572Z"
     }
   },
   "approvals": {
-    "THINK": "2026-12-04T06:13:22.148Z",
-    "PLAN": "2026-12-04T06:14:07.762Z",
-    "ARCHIVE": "2026-12-04T07:33:13.658Z"
+    "THINK": "2026-12-08T03:37:47.548Z"
   },
-  "spec_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/spec.md",
-  "plan_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/plan.md",
+  "spec_path": ".gos/task/139f297d/spec.md",
+  "plan_path": ".gos/task/139f297d/plan.md",
   "project": false,
   "requirements": [
     {
       "id": "R-01",
-      "text": "unattended companion deployment: daemon self-deploys sandboxd-server over existing ssh channel (absent/stale/version-...",
+      "text": "win companion async shell: powershell default (drop gitbash dependency)",
       "phase": null,
       "level": 2
     }
   ],
   "decisions": [
     {
-      "id": "D-42",
-      "title": "unattended companion deployment (supersedes D-13/D-15)",
-      "status": "covered",
-      "covered": true
-    },
-    {
-      "id": "D-43",
-      "title": "version-swap cleanup chain: shutdown RPC -> pid kill -> user-scoped kill",
-      "status": "covered",
-      "covered": true
-    },
-    {
-      "id": "D-44",
-      "title": "transport-level disconnect injection via local ssh -W bridge kill (T4 oracle)",
-      "status": "covered",
-      "covered": true
+      "id": "D-45",
+      "title": "windows async wrapper shell = powershell.exe only (gitbash path silenced; user ruling 2026-12-08)",
+      "status": "open",
+      "covered": false
     }
   ],
   "observable_truths": [
     {
-      "id": "T-1",
-      "text": "boot deploy absent-machine: fresh path -> server installed+started -> companion mode <=60s, audit row trigger=boot",
+      "id": "T1",
+      "description": "win companion async exec runs powershell 5.1: PS-native syntax works, capture carries UTF-8 CJK, exit file records exited(0)/exited(3)/signaled per wrapper contract",
       "verified": true,
       "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended.py",
-        "output_excerpt": "PASS_COUNT=7 FAIL_COUNT=0, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/boot_final.log",
-        "manual": true
-      }
-    },
-    {
-      "id": "T-2",
-      "text": "version swap stale-machine: old server gracefully replaced, ping reports current proto_version, no orphan",
-      "verified": true,
-      "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended_swap.py",
-        "output_excerpt": "PASS_COUNT=13 FAIL_COUNT=0, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/swap_final.log",
-        "manual": true
-      }
-    },
-    {
-      "id": "T-3",
-      "text": "corrupt-orphan recovery: conn.json corrupted + old server live -> cleanup chain -> new server up, conn.json 0600",
-      "verified": true,
-      "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended_swap.py",
-        "output_excerpt": "T-3 conn.json refreshed (parses, current proto) proto=1.0.0 PASS, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/swap_final.log",
-        "manual": true
-      }
-    },
-    {
-      "id": "T-4",
-      "text": "transport injection: ssh -W bridge killed mid-exec -> error carries handle_id, disconnected <=15s, reconnect <5s, handle waitable",
-      "verified": true,
-      "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended_bridgekill.py",
-        "output_excerpt": "PASS_COUNT=6 FAIL_COUNT=0, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/t4c.log",
-        "manual": true
-      }
-    },
-    {
-      "id": "T-5",
-      "text": "lazy fallback + attempt cap: failed boot deploy retried on demand, capped honestly parked failed(reason)",
-      "verified": true,
-      "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended_lazy.py",
-        "output_excerpt": "PASS_COUNT=8 FAIL_COUNT=0, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/t5b.log",
-        "manual": true
-      }
-    },
-    {
-      "id": "T-6",
-      "text": "opt-out: auto_deploy=false machine untouched, status honest thin, deployer idle",
-      "verified": true,
-      "evidence": {
-        "command": "python3 /tmp/opencode/e2e/unattended_lazy.py",
-        "output_excerpt": "T-6 opt-out: mode thin (honest) thin PASS, exit code 0",
-        "artifact_path": ".gos/archive/2026-12-04-v1.0.0-task-unattended-companion-deploymen/task/e2994cbd/artifacts/t5b.log",
+        "command": "ssh -i ~/.ssh/windows_rsa hs3434@192.168.90.253 'type C:\\Users\\hs3434\\.sandboxd-server\\procs\\exit-cp-1796710815857233200'",
+        "output_excerpt": "exit code 3 recorded by powershell wrapper exit file",
+        "artifact_path": "cmd/sandboxd/assets/manifest.json",
         "manual": true
       }
     }
   ],
   "gaps": [],
   "activation_source": "headless",
-  "task_head": "e2994cbd0479faf02152f121505761d5b84f0f69",
+  "task_head": "139f297dbc3c98a16aeb06f85764431c198daa00",
   "spec_gate_version": 2,
-  "spec_sha256": "bd9aab67d64fb8444aa3670e1b99a86c0e198dadfc14189670a40a1a685461d2",
-  "checkpoints": [],
-  "completed_at": "2026-12-04T07:33:15.139Z"
+  "spec_sha256": "e52bc6280fa8bb982a59909f99107314facb449586ebb61e6553c197b42c6e7f",
+  "plan_snapshot": {
+    "tasks": [
+      {
+        "id": "T1",
+        "covers": [
+          "D-45"
+        ],
+        "files": [
+          "cmd/sandboxd-server/proc_windows.go",
+          "cmd/sandboxd-server/main.go",
+          "cmd/sandboxd-server/proc_unix.go",
+          ".gitignore"
+        ],
+        "wave": 1
+      },
+      {
+        "id": "T2",
+        "covers": [
+          "D-45"
+        ],
+        "files": [
+          "cmd/sandboxd/assets/manifest.json",
+          "cmd/sandboxd/assets/sandboxd-server-linux",
+          "cmd/sandboxd/assets/sandboxd-server-windows",
+          "internal/deploy/deploy.go",
+          "internal/deploy/deploy_test.go"
+        ],
+        "wave": 1
+      },
+      {
+        "id": "T3",
+        "covers": [
+          "D-45"
+        ],
+        "files": [
+          "CHANGELOG.md"
+        ],
+        "wave": 1
+      },
+      {
+        "id": "T4",
+        "covers": [
+          "D-45"
+        ],
+        "files": [
+          "CHANGELOG.md"
+        ],
+        "wave": 1
+      }
+    ],
+    "audit": [
+      {
+        "at": "2026-12-08T06:22:48.925Z",
+        "what": "lazy-freeze"
+      }
+    ],
+    "meta": {
+      "waveValidation": {
+        "ok": true,
+        "waves": 1
+      }
+    }
+  },
+  "lazy_freeze_audit": [
+    {
+      "at": "2026-12-08T06:22:48.925Z",
+      "what": "lazy-freeze:plan"
+    }
+  ],
+  "checkpoints": [
+    {
+      "stage": "BUILD",
+      "unit": "all-waves (auto at commit)",
+      "done": "T1,T2,T3,T4",
+      "remaining": "",
+      "at": "2026-12-08T06:22:49.150Z"
+    }
+  ]
 }
