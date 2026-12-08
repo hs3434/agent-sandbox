@@ -9,8 +9,12 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -116,6 +120,42 @@ func (s *Server) ToolNames() []string { return s.names }
 // Run serves the MCP stdio transport (production entry).
 func (s *Server) Run(ctx context.Context) error {
 	return s.mcp.Run(ctx, &mcp.StdioTransport{})
+}
+
+// RunHTTP serves the MCP streamable-HTTP transport on addr (deployment
+// entry — mirrors the legacy sandbox-mcp HTTP shape: a resident daemon an
+// MCP client reaches over http://host:port/mcp, not a client-owned stdio
+// child). authPath names a 0600 Bearer-token file (one token per line);
+// empty disables auth (loopback-only deployments). The stdio face stays
+// available via Run for embedders.
+func (s *Server) RunHTTP(ctx context.Context, addr, authPath string) error {
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.mcp }, nil)
+	mux := http.NewServeMux()
+	auth := &TokenAuth{Path: authPath}
+	wrapped, err := auth.Middleware(handler)
+	if err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+	mux.Handle("/mcp", wrapped)
+	// health is unauthenticated on purpose: liveness probes and port
+	// checks carry no authority — the tool face is what tokens guard
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	srv := &http.Server{Addr: addr, Handler: mux}
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+	mode := "auth=Bearer " + authPath
+	if authPath == "" {
+		mode = "auth=off (loopback deployment)"
+	}
+	log.Printf("sandboxd mcp http: listening on %s (%s; endpoints: /mcp, /health)", addr, mode)
+	return srv.ListenAndServe()
 }
 
 // CallTool invokes a tool by name with raw JSON args (test/driver entry —
