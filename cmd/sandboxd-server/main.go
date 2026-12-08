@@ -536,12 +536,12 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 		}()
 		select {
 		case <-done:
-		case <-time.After(60 * time.Second):
+		case <-time.After(240 * time.Second): // below the 300s ceiling; huge trees (100k+ entries) legitimately take minutes
 			// a wedged FS syscall must not hold the dispatch loop (and the
 			// connection's whole message stream) hostage — answer honestly
 			// with what we know: nothing landed
-			log.Printf("file.search TIMEOUT root=%s (walker wedged 60s)", root)
-			resp.Result = map[string]any{"matches": "", "diagnostics": "search timed out after 60s (target filesystem unresponsive)", "engine": "builtin"}
+			log.Printf("file.search TIMEOUT root=%s (walker wedged 240s)", root)
+			resp.Result = map[string]any{"matches": "", "diagnostics": "search timed out after 240s (target tree too large or filesystem unresponsive)", "engine": "builtin"}
 			break outer
 		}
 		if err != nil && out == "" {

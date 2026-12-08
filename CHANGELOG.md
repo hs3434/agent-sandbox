@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fix builtin file_search walker on real windows trees so NTFS junction loops never recurse the sweep, enumeration runs as a fixed 16-worker pool over a mutex queue after the channel-fed version deadlocked, and the per-request watchdog moves to 240s below the 300s ceiling for genuinely huge trees (D-46) [2026-12-08]
+
+
 - Add builtin file_search engine carried by the companion server: a parallel walker with directory skips, binary sniffing, per-file caps, a global match budget, and the 300s ceiling replaces the rg-then-grep subprocess sweep on both axes, the orchestrator routes companion machines through the file.search RPC and the docker axis through a host-side walk over the translated workdir, and the rg command builders with their missing-tool hints are deleted (D-46/D-47) [2026-12-08]
 
 - Change windows companion async wrapper to powershell-only: the server probes System32 powershell.exe instead of Git Bash sh, the exit-code contract moves to LASTEXITCODE writing the same exited/sig file vocabulary, the wrapper sets UTF-8 console encoding at start, and the fork arguments switch to the NoProfile NonInteractive ExecutionPolicy Bypass form (D-45) [2026-12-08]

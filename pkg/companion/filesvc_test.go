@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeTree(t *testing.T) string {
@@ -93,5 +94,33 @@ func TestBuiltinSearchBadPattern(t *testing.T) {
 	_, _, err := FileSearch(os.TempDir(), "([unclosed", "", 10)
 	if err == nil {
 		t.Fatal("bad pattern must be a typed error, got nil")
+	}
+}
+
+func TestBuiltinSearchJunctionLoop(t *testing.T) {
+	root := t.TempDir()
+	inner := filepath.Join(root, "real")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inner, "f.txt"), []byte("needle loop test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// symlink loop: loopdir → root itself (the Application-Data-junction shape)
+	if err := os.Symlink(root, filepath.Join(root, "loopdir")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		out, _, _ := FileSearch(root, "needle", "", 10)
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "f.txt:1") {
+			t.Fatalf("loop guard hid real file:\n%s", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("walker recursed into the symlink loop (junction guard missing)")
 	}
 }

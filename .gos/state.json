@@ -18,10 +18,11 @@
     }
   },
   "approvals": {
-    "THINK": "2026-12-08T06:55:27.543Z"
+    "THINK": "2026-12-08T06:55:27.543Z",
+    "ARCHIVE": "2026-12-08T07:23:12.110Z"
   },
-  "spec_path": ".gos/task/abb92afc/spec.md",
-  "plan_path": ".gos/task/abb92afc/plan.md",
+  "spec_path": ".gos/archive/2026-12-08-v1.0.0-task-file-search-builtin-engine-com/task/abb92afc/spec.md",
+  "plan_path": ".gos/archive/2026-12-08-v1.0.0-task-file-search-builtin-engine-com/task/abb92afc/plan.md",
   "project": false,
   "requirements": [
     {
@@ -129,13 +130,6 @@
       "what": "lazy-freeze:plan"
     }
   ],
-  "checkpoints": [
-    {
-      "stage": "BUILD",
-      "unit": "all-waves (auto at commit)",
-      "done": "T1,T2,T3,T4",
-      "remaining": "",
-      "at": "2026-12-08T07:22:52.620Z"
-    }
-  ]
+  "checkpoints": [],
+  "completed_at": "2026-12-08T07:23:13.571Z"
 }

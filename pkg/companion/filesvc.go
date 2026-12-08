@@ -193,32 +193,106 @@ func fileSearchCeiled(ctx context.Context, root, pattern, fileGlob string, limit
 		skip[f] = true
 	}
 
-	// producer: one walker goroutine feeding absolute paths; consumers:
-	// searchWorkers scanners. Cancellation (timeout / RPC deadline) drains
-	// through ctx on both sides.
+	// enumeration worker pool: a FIXED 16 goroutines walk directories,
+	// discovering files into `paths`. The pending-directory list is a
+	// mutex-guarded slice, NOT a channel: workers both feed and drain it,
+	// and a channel makes them wait on each other — 16 workers blocked on
+	// send while none is receiving is a textbook deadlock (observed on a
+	// real 177k-entry windows home tree). A slice grows freely, workers
+	// never block on it, and shutdown is "queue empty AND no worker busy".
 	paths := make(chan string, 256)
+	// enumeration worker pool: a FIXED 16 goroutines walk directories,
+	// discovering files into `paths`. The pending-directory list is a
+	// mutex-guarded slice, NOT a channel: workers both feed and drain it,
+	// and a channel makes them wait on each other — 16 workers blocked on
+	// send while none is receiving is a textbook deadlock (observed on a
+	// real 177k-entry windows home tree). A slice grows freely, workers
+	// never block on it, and shutdown is "queue empty AND no worker busy".
+	type enumQueue struct {
+		mu     sync.Mutex
+		cond   *sync.Cond // signalled on: enqueue, active drop
+		q      []string
+		active int // workers currently mid-ReadDir (holding a directory)
+	}
+
+	eq := &enumQueue{}
+	eq.cond = sync.NewCond(&eq.mu)
+	eq.mu.Lock()
+	eq.q = append(eq.q, root)
+	eq.mu.Unlock()
+	var feedWg sync.WaitGroup
+	feedWg.Add(16)
+	for w := 0; w < 16; w++ {
+		go func() {
+			defer feedWg.Done()
+			eq.mu.Lock()
+			for {
+				for len(eq.q) == 0 && eq.active > 0 {
+					eq.cond.Wait() // someone is mid-directory; discoveries may land
+				}
+				if len(eq.q) == 0 {
+					eq.mu.Unlock()
+					return // queue empty, nothing in flight — enumeration over
+				}
+				base := eq.q[len(eq.q)-1]
+				eq.q = eq.q[:len(eq.q)-1]
+				eq.active++
+				eq.mu.Unlock()
+
+				entries, err := os.ReadDir(base)
+				var local []string
+				if err == nil {
+					for _, e := range entries {
+						if ctx.Err() != nil {
+							break
+						}
+						p := filepath.Join(base, e.Name())
+						if e.IsDir() {
+							if e.Type()&fs.ModeSymlink != 0 {
+								// NTFS junction / dir symlink: walking into
+								// it invites the classic loop junctions
+								// (Application Data → itself) — unbounded
+								// recursion, never enter
+								continue
+							}
+							if skip[e.Name()] {
+								continue
+							}
+							local = append(local, p)
+							continue
+						}
+						if globRe != nil && !globRe.MatchString(e.Name()) {
+							continue
+						}
+						select {
+						case paths <- p:
+						case <-ctx.Done():
+						}
+					}
+				}
+
+				eq.mu.Lock()
+				if len(local) > 0 {
+					eq.q = append(eq.q, local...)
+				}
+				eq.active--
+				eq.cond.Broadcast() // discoveries landed / active dropped
+				// loop back under the held lock: drain more or exit
+			}
+		}()
+	}
 	go func() {
 		defer close(paths)
-		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil // unreadable subtree: skip, never fail the sweep
+		// the root itself may be a file glob target (single-file search)
+		if fi, err := os.Stat(root); err == nil && !fi.IsDir() {
+			if globRe == nil || globRe.MatchString(filepath.Base(root)) {
+				paths <- root
 			}
-			if d.IsDir() {
-				if p != root && skip[d.Name()] {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if globRe != nil && !globRe.MatchString(d.Name()) {
-				return nil
-			}
-			select {
-			case paths <- p:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
+			return
+		}
+		// enumeration is over when every worker has exited its loop —
+		// that is exactly "queue empty AND nothing in flight"
+		feedWg.Wait()
 	}()
 
 	var mu sync.Mutex
@@ -347,6 +421,10 @@ func FileListFiles(root, fileGlob string, limit int) (string, string, error) {
 			return nil
 		}
 		if d.IsDir() {
+			if d.Type()&fs.ModeSymlink != 0 {
+				// junction loop guard (see content walker)
+				return filepath.SkipDir
+			}
 			if p != root && skip[d.Name()] {
 				return filepath.SkipDir
 			}
