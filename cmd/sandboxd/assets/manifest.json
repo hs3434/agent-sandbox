@@ -1,10 +1,10 @@
 {
   "sandboxd-server-linux": {
-    "sha256": "0b1f083d0fdcf6341d0fc7d9c7f1a50f503b2276910e51d37e71689b279a52fd",
-    "size": 4870229
+    "sha256": "7a49114e8827c13698e580c600d5e5489e82b547c2b06f01941640c2828ec7bb",
+    "size": 5281914
   },
   "sandboxd-server-windows": {
-    "sha256": "634dc0e417d44c7a5370ec508b885d6c3859cd085f3ea98206d297ce07833190",
-    "size": 5196288
+    "sha256": "3ea606735e47c36ba031e213bbc764ff1b6ff156e2f3c8c7698e2797ad68718b",
+    "size": 5608960
   }
 }

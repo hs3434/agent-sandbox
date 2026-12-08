@@ -333,6 +333,34 @@ func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, p
 	return m.be.WriteFile(ctx, m.name, path, content)
 }
 
+// BuiltinSearch routes the builtin engine through the companion (D-46/D-47):
+// the walker runs inside the sandboxd-server process — only match lines
+// cross the wire. Thin mode (no active companion) answers honestly: the
+// engine lives in the server binary, there is no fallback that shells out
+// to rg/grep on the target anymore.
+func (m *remoteMachine) BuiltinSearch(ctx context.Context, _ resource.ResourceID, root, pattern, fileGlob string, limit int) (string, string, error) {
+	if m.cc == nil || m.CompanionState() != "active" {
+		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
+	}
+	ctx2, cancel := context.WithTimeout(ctx, 300*time.Second) // D-27 ceiling (server clamps too)
+	defer cancel()
+	return m.cc.FileSearchViaProtocol(ctx2, remote.FileSearchQuery{
+		Root: root, Pattern: pattern, FileGlob: fileGlob, Limit: limit,
+	})
+}
+
+// BuiltinListFiles is the files-mode twin over the companion RPC.
+func (m *remoteMachine) BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
+	if m.cc == nil || m.CompanionState() != "active" {
+		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
+	}
+	ctx2, cancel := context.WithTimeout(ctx, 300*time.Second)
+	defer cancel()
+	return m.cc.FileSearchViaProtocol(ctx2, remote.FileSearchQuery{
+		Root: root, FileGlob: fileGlob, Limit: limit, Mode: "files",
+	})
+}
+
 // OpenSession starts a persistent remote shell (delegates to the backend;
 // machine name is already resolved by the orchestrator).
 func (m *remoteMachine) OpenSession(ctx context.Context, _ resource.ResourceID, shellCmd []string) (io.WriteCloser, io.Reader, func(), error) {

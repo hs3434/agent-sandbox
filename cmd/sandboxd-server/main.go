@@ -320,6 +320,7 @@ func ownerFromHandshake(msg *protocol.Message) string {
 // T9 files). Unknown methods are typed errors, never silence.
 func dispatch(msg *protocol.Message) *protocol.Response {
 	resp := &protocol.Response{ID: msg.ID}
+outer:
 	switch msg.Method {
 	case "ping":
 		resp.Result = map[string]any{"ok": true, "proto_version": companion.ProtoVersion}
@@ -515,12 +516,40 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 		pattern, _ := msg.Params["pattern"].(string)
 		fileGlob, _ := msg.Params["glob"].(string)
 		limitF, _ := msg.Params["limit"].(float64)
-		out, diag, err := companion.FileSearch(root, pattern, fileGlob, int(limitF))
+		mode, _ := msg.Params["mode"].(string)
+		log.Printf("file.search root=%s pattern=%q glob=%q mode=%s limit=%v", root, pattern, fileGlob, mode, limitF) // ops visible, content never logged (D-27 shape)
+		var out, diag string
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if mode == "files" {
+				// files mode: the walker lists names only (pattern is the glob
+				// on this path — content matching makes no sense listing files)
+				if pattern != "" && fileGlob == "" {
+					fileGlob = pattern
+				}
+				out, diag, err = companion.FileListFiles(root, fileGlob, int(limitF))
+			} else {
+				out, diag, err = companion.FileSearch(root, pattern, fileGlob, int(limitF))
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(60 * time.Second):
+			// a wedged FS syscall must not hold the dispatch loop (and the
+			// connection's whole message stream) hostage — answer honestly
+			// with what we know: nothing landed
+			log.Printf("file.search TIMEOUT root=%s (walker wedged 60s)", root)
+			resp.Result = map[string]any{"matches": "", "diagnostics": "search timed out after 60s (target filesystem unresponsive)", "engine": "builtin"}
+			break outer
+		}
 		if err != nil && out == "" {
 			resp.Error = &protocol.ProtoError{Code: "search_error", Message: err.Error()}
 			break
 		}
-		resp.Result = map[string]any{"matches": out, "diagnostics": diag, "engine": "target-local"}
+		log.Printf("file.search done matches_len=%d diag_len=%d err=%v", len(out), len(diag), err)
+		resp.Result = map[string]any{"matches": out, "diagnostics": diag, "engine": "builtin"}
 	case "sessions.list":
 		rows := []map[string]any{}
 		for _, p := range sup.List() {

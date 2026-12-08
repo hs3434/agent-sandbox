@@ -198,33 +198,93 @@ func (o *Orchestrator) FilePatch(ctx context.Context, machine, path, oldS, newS 
 // a host-side walk only ever saw the docker workdir and silently missed every
 // remote machine. The target's own rg gives real regex/glob/context semantics
 // on both axes.
+// searchFace is the builtin-engine contract (D-46/D-47): companion
+// machines implement it over the file.search RPC; the docker backend
+// satisfies it with a host-side walk through hostPath translation. One
+// walker, both axes — no target-side rg/grep anywhere. The resource id
+// resolves the env on the docker axis (workdir translation needs the env
+// name); companion machines key off the machine itself.
+type searchFace interface {
+	BuiltinSearch(ctx context.Context, id resource.ResourceID, root, pattern, fileGlob string, limit int) (matches string, diags string, err error)
+	BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (matches string, diags string, err error)
+}
+
+// FileSearch runs the builtin engine ON THE TARGET (ported from the Python
+// predecessor's locality rule): companion machines search inside their own
+// filesystem via the file.search RPC; the docker axis walks the container
+// workdir host-side (hostPath translation already exposes it).
 func (o *Orchestrator) FileSearch(ctx context.Context, p shell.SearchParams, machine string) (*shell.SearchResult, error) {
 	if p.Pattern == "" {
 		return nil, fmt.Errorf("pattern is required")
 	}
 	name := o.machineOrDefault(machine)
 	be := o.backendFor(name)
-	ef, ok := be.(execFace)
+	sf, ok := be.(searchFace)
 	if !ok {
-		return nil, fmt.Errorf("machine %q does not support exec", name)
+		return nil, fmt.Errorf("machine %q does not support the builtin search engine", name)
 	}
 	id := o.idFor(name)
-	d := o.dialectFor(name)
-	searchTimeout := 60 * time.Second
-	if p.TimeoutSecs > 0 {
-		searchTimeout = time.Duration(min(p.TimeoutSecs, 300)) * time.Second // D-27 ceiling
+	if p.SearchType == "" {
+		p.SearchType = "content"
 	}
-	out, err := shell.Search(ctx, func(ctx context.Context, cmd string) (string, int, error) {
-		r, err := ef.Exec(ctx, id, cmd, container.ExecOptions{Timeout: searchTimeout})
-		if err != nil {
-			return "", 0, err
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	fetch := limit + p.Offset
+	root := p.Path
+	if root == "" {
+		root = "."
+	}
+	var matches, diags string
+	var err error
+	if p.SearchType == "files" {
+		// files mode: the pattern IS the name glob (the rg --files shape)
+		g := p.FileGlob
+		if g == "" {
+			g = p.Pattern
 		}
-		return r.Stdout + r.Stderr, r.ExitCode, nil
-	}, d, p)
+		matches, diags, err = sf.BuiltinListFiles(ctx, id, root, g, fetch)
+	} else {
+		matches, diags, err = sf.BuiltinSearch(ctx, id, root, p.Pattern, p.FileGlob, fetch)
+	}
 	if err != nil {
 		return nil, err
 	}
+	lines := splitSearchLines(matches)
+	truncated := false
+	if len(lines) >= fetch {
+		lines = lines[:fetch]
+		truncated = true
+	}
+	if p.Offset > 0 {
+		if p.Offset >= len(lines) {
+			lines = nil
+		} else {
+			lines = lines[p.Offset:]
+		}
+	}
+	if len(lines) > limit {
+		lines = lines[:limit]
+		truncated = true
+	}
+	out := &shell.SearchResult{
+		Matches:     lines,
+		Diagnostics: diags,
+		Truncated:   truncated,
+		Type:        p.SearchType,
+		Engine:      "builtin",
+	}
 	return out, nil
+}
+
+// splitSearchLines splits raw match output into lines (the walker returns
+// a newline-joined block; empty input → no matches).
+func splitSearchLines(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(s, "\n"), "\n")
 }
 
 // dialectFor picks the shell dialect of the target's OS.

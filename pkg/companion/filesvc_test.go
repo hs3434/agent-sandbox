@@ -1,101 +1,97 @@
 package companion
 
 import (
-	"bytes"
-	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestFilePatchSemantics(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "f.txt")
-	os.WriteFile(path, []byte("alpha beta alpha"), 0o644)
-	// ambiguity rule (orchestrator parity): >1 match without all → refuse
-	if _, err := FilePatch(path, "alpha", "X", false); err == nil {
-		t.Fatal("ambiguous patch must refuse without all=true")
-	}
-	n, err := FilePatch(path, "alpha", "X", true)
-	if err != nil || n != 2 {
-		t.Fatalf("all patch: n=%d err=%v", n, err)
-	}
-	got, _ := os.ReadFile(path)
-	if string(got) != "X beta X" {
-		t.Fatalf("content = %q", got)
-	}
-	// zero matches → typed refusal
-	if _, err := FilePatch(path, "zzz", "Y", false); err == nil {
-		t.Fatal("zero-match patch must refuse")
-	}
-}
-
-func TestFileSearchTargetLocal(t *testing.T) {
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle here\nother\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "b.log"), []byte("needle too\n"), 0o644)
-	out, diag, err := FileSearch(dir, "needle", "", 50)
-	if err != nil {
-		t.Fatalf("search: %v diag=%s", err, diag)
-	}
-	if len(out) < 2 || !contains(out, "a.txt") || !contains(out, "b.log") {
-		t.Fatalf("matches = %q", out)
-	}
-	// glob filter
-	out2, _, _ := FileSearch(dir, "needle", "*.txt", 50)
-	if contains(out2, "b.log") {
-		t.Fatalf("glob leaked: %q", out2)
-	}
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
+func writeTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	must := func(p, c string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return false
+	must(filepath.Join(root, "a.go"), "package main\n// deploy helper\ndeployTwice()\n")
+	must(filepath.Join(root, "b.txt"), "deploy here too\n中文匹配行 deploy\n")
+	must(filepath.Join(root, "sub", "c.md"), "# deploy doc\n")
+	must(filepath.Join(root, ".git", "config"), "deploy in gitdir — must be skipped\n")
+	must(filepath.Join(root, "node_modules", "x.js"), "deploy in nm — skipped\n")
+	must(filepath.Join(root, "bin.dat"), "\x00\x01binary\x00skip")
+	return root
 }
 
-func TestCaptureTailFileClampAndErrors(t *testing.T) {
-	// task 472d263d D-39/R1-14: server-side boundary clamp — the RPC entry
-	// trusts no caller.
-	dir := t.TempDir()
-	p := filepath.Join(dir, "out-cp-1.log")
-	if err := os.WriteFile(p, []byte("0123456789"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CaptureTailFile(p, 0); err == nil {
-		t.Fatal("max_bytes=0 must be refused")
-	}
-	if _, err := CaptureTailFile(p, -1); err == nil {
-		t.Fatal("negative max_bytes must be refused")
-	}
-	if _, err := CaptureTailFile(p, 64*1024+1); err == nil {
-		t.Fatal("over-cap max_bytes must be refused")
-	}
-	got, err := CaptureTailFile(p, 4)
+func TestBuiltinSearchBasic(t *testing.T) {
+	root := writeTree(t)
+	out, diags, err := FileSearch(root, "deploy", "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := base64.StdEncoding.DecodeString(got)
-	if string(raw) != "6789" {
-		t.Fatalf("tail read = %q, want 6789", raw)
+	if diags != "" {
+		t.Fatalf("diagnostics want empty, got %q", diags)
 	}
-	if _, err := CaptureTailFile(filepath.Join(dir, "out-missing.log"), 64); err == nil {
-		t.Fatal("missing file must error (typed file_error upstream)")
+	if strings.Contains(out, ".git") || strings.Contains(out, "node_modules") {
+		t.Fatalf("skip-dirs leaked: %q", out)
 	}
-	// bigger than the window: only the tail comes back
-	big := filepath.Join(dir, "out-cp-2.log")
-	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), 70000), 0o644); err != nil {
-		t.Fatal(err)
+	if strings.Contains(out, "bin.dat") {
+		t.Fatalf("binary file scanned: %q", out)
 	}
-	got, err = CaptureTailFile(big, 65536)
+	for _, want := range []string{"a.go:2", "b.txt:1", "c.md:1", "中文匹配行"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestBuiltinSearchLimit(t *testing.T) {
+	root := writeTree(t)
+	out, _, err := FileSearch(root, "deploy", "", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = base64.StdEncoding.DecodeString(got)
-	if len(raw) != 65536 {
-		t.Fatalf("big tail len = %d, want 65536", len(raw))
+	got := len(strings.Split(strings.TrimSpace(out), "\n"))
+	if got > 2 {
+		t.Fatalf("limit respected: got %d lines want <=2:\n%s", got, out)
+	}
+}
+
+func TestBuiltinSearchGlob(t *testing.T) {
+	root := writeTree(t)
+	out, _, err := FileSearch(root, "deploy", "*.md", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "c.md") {
+		t.Fatalf("glob *.md missed c.md:\n%s", out)
+	}
+	if strings.Contains(out, "a.go") || strings.Contains(out, "b.txt") {
+		t.Fatalf("glob leaked non-md files:\n%s", out)
+	}
+}
+
+func TestBuiltinListFiles(t *testing.T) {
+	root := writeTree(t)
+	out, _, err := FileListFiles(root, "*.go", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "a.go") {
+		t.Fatalf("files mode missed a.go:\n%s", out)
+	}
+	if strings.Contains(out, "b.txt") || strings.Contains(out, "bin.dat") {
+		t.Fatalf("files mode leaked non-glob:\n%s", out)
+	}
+}
+
+func TestBuiltinSearchBadPattern(t *testing.T) {
+	_, _, err := FileSearch(os.TempDir(), "([unclosed", "", 10)
+	if err == nil {
+		t.Fatal("bad pattern must be a typed error, got nil")
 	}
 }

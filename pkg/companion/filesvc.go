@@ -6,14 +6,19 @@
 package companion
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -144,10 +149,13 @@ func FilePatch(path, oldS, newS string, all bool) (int, error) {
 	return n, nil
 }
 
-// FileSearch runs rg→grep ON THE TARGET inside the daemon process (truth T5:
-// the search executes where the files live). Output is raw match lines;
-// diagnostics ride stderr separated by the caller. Bounded by the D-27
-// 300s ceiling (armed per request).
+// FileSearch runs the builtin walker ON THE TARGET inside the daemon
+// process (truth T5: the search executes where the files live). The engine
+// is carried by the server binary itself (D-46) — no rg/grep dependency,
+// no argv to inject, limit/timeout semantics owned in-house. Output is
+// raw `path:line:content` match lines (the rg line shape — downstream
+// parsers stay valid); diagnostics ride stderr separated by the caller.
+// Bounded by the D-27 300s ceiling (armed per request).
 // SearchCeiling is the D-27 server-side time cap (the platform's clamp
 // mirrors it; a direct protocol client is bounded here too).
 const SearchCeiling = 300 * time.Second
@@ -156,87 +164,244 @@ func FileSearch(root, pattern, fileGlob string, limit int) (string, string, erro
 	return fileSearchCeiled(context.Background(), root, pattern, fileGlob, limit)
 }
 
+// walker tuning knobs (all internal — the protocol clamps limit, the
+// ceiling clamps time; these bound memory and useless IO).
+const (
+	searchMaxFileBytes = 32 << 20                                                     // skip files above 32MB (config dumps, pack files)
+	searchBinaryPeek   = 8 << 10                                                      // NUL sniff window (same rule as isBinary)
+	searchMaxLine      = 4 << 20                                                      // scanner ceiling per line (minified bundles)
+	searchWorkers      = 8                                                            // parallel file scanners (IO-bound trees scale)
+	searchSkipDirs     = ".git node_modules __pycache__ .venv venv target dist build" // name skips
+)
+
 func fileSearchCeiled(ctx context.Context, root, pattern, fileGlob string, limit int) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, SearchCeiling)
 	defer cancel()
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	var stdout, stderr strings.Builder
-	var runErr error
-	if _, err := exec.LookPath("rg"); err == nil {
-		// "--" terminates option parsing: a client-supplied pattern can never
-		// become a flag (rg --pre=<cmd> would execute a program — D-30's
-		// advice-as-attack-vector rule applies to argv too)
-		args := []string{"rg", "--no-heading", "-n", "--color", "never", "-m", "200"}
-		if fileGlob != "" {
-			args = append(args, "--glob", fileGlob)
-		}
-		// "--" terminates option parsing: a client-supplied pattern can never
-		// become a flag (rg --pre=<cmd> would execute a program — D-30's
-		// advice-as-attack-vector rule applies to argv too)
-		args = append(args, "--", pattern, root)
-		args = append(args, "|", "head", "-n", fmt.Sprint(limit))
-		runErr = pipeRunCtx(ctx, args, &stdout, &stderr)
-	} else {
-		// options (incl. --include) must precede "--": after it every token
-		// is an operand, so a late --include would be searched as a FILE
-		args := []string{"grep", "-rnE"}
-		if fileGlob != "" {
-			args = append(args, "--include", fileGlob)
-		}
-		args = append(args, "--", pattern, root)
-		args = append(args, "|", "head", "-n", fmt.Sprint(limit))
-		runErr = pipeRunCtx(ctx, args, &stdout, &stderr)
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return "", "", fmt.Errorf("bad pattern: %w", err)
 	}
-	out := strings.TrimSpace(stdout.String())
-	if out == "" && runErr != nil {
-		return "", stderr.String(), runErr
+	globRe, err := globToRegexp(fileGlob)
+	if err != nil {
+		return "", "", fmt.Errorf("bad glob: %w", err)
 	}
-	return out, stderr.String(), nil
+	skip := map[string]bool{}
+	for _, f := range strings.Fields(searchSkipDirs) {
+		skip[f] = true
+	}
+
+	// producer: one walker goroutine feeding absolute paths; consumers:
+	// searchWorkers scanners. Cancellation (timeout / RPC deadline) drains
+	// through ctx on both sides.
+	paths := make(chan string, 256)
+	go func() {
+		defer close(paths)
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // unreadable subtree: skip, never fail the sweep
+			}
+			if d.IsDir() {
+				if p != root && skip[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if globRe != nil && !globRe.MatchString(d.Name()) {
+				return nil
+			}
+			select {
+			case paths <- p:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+
+	var mu sync.Mutex
+	var out strings.Builder
+	var diags strings.Builder
+	total := 0 // global match counter — the limit is the sweep's budget
+	var wg sync.WaitGroup
+	for w := 0; w < searchWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range paths {
+				if ctx.Err() != nil {
+					return
+				}
+				fi, err := os.Stat(p)
+				if err != nil || fi.Size() > searchMaxFileBytes {
+					continue
+				}
+				mu.Lock()
+				if total >= limit {
+					mu.Unlock()
+					return // budget spent — another worker's sweep is enough
+				}
+				mu.Unlock()
+				n := scanFile(ctx, p, re, &mu, &out, &total, limit)
+				mu.Lock()
+				diags.WriteString(n)
+				mu.Unlock()
+				if ctx.Err() != nil {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		// ceiling or deadline: deliver what landed (honest partial)
+		return strings.TrimSpace(out.String()), diags.String(), nil
+	}
+	return strings.TrimSpace(out.String()), diags.String(), nil
 }
 
-// pipeRunCtx runs a tokenized command under ctx (children die with it —
-// the 300s ceiling actually kills rg, it doesn't just refuse entry).
-func pipeRunCtx(ctx context.Context, args []string, stdout, stderr *strings.Builder) error {
-	if i := indexOfStr(args, "|"); i >= 0 {
-		left := exec.CommandContext(ctx, args[0], args[1:i]...)
-		right := exec.CommandContext(ctx, args[i+1], args[i+2:]...)
-		left.Stderr = stderr
-		r, err := left.StdoutPipe()
+// scanFile streams one text file, appending `path:line:content` matches.
+// Returns "" or a diagnostic line (unreadable/binary — never a failure of
+// the sweep). The mutex serializes appends; the cap check makes the
+// stop racy-but-bounded (at most workers×1 extra matches over limit).
+func scanFile(ctx context.Context, p string, re *regexp.Regexp, mu *sync.Mutex, out *strings.Builder, total *int, limit int) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	head := make([]byte, searchBinaryPeek)
+	if hn, _ := f.ReadAt(head, 0); hn > 0 && strings.IndexByte(string(head[:hn]), 0) >= 0 {
+		return "" // binary
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ""
+	}
+	sc := bufio.NewScanner(bufio.NewReader(f))
+	sc.Buffer(make([]byte, 0, 64<<10), searchMaxLine)
+	lineNo := 0
+	fileHits := 0
+	var local strings.Builder
+	for sc.Scan() {
+		lineNo++
+		if ctx.Err() != nil {
+			return ""
+		}
+		if fileHits >= limit {
+			break // per-file cap: a match-dense file must not own the whole budget
+		}
+		if re.Match(sc.Bytes()) {
+			mu.Lock()
+			if *total >= limit { // global budget spent — stop scanning
+				mu.Unlock()
+				break
+			}
+			*total++
+			mu.Unlock()
+			fileHits++
+			local.WriteString(p)
+			local.WriteByte(':')
+			local.WriteString(strconv.Itoa(lineNo))
+			local.WriteByte(':')
+			local.Write(sc.Bytes())
+			local.WriteByte('\n')
+		}
+	}
+	if fileHits == 0 {
+		return ""
+	}
+	mu.Lock()
+	if out.Len() < limit*256 { // global cap guard: total match lines stay bounded
+		out.WriteString(local.String())
+	}
+	mu.Unlock()
+	return ""
+}
+
+// FileListFiles lists files under root whose NAME matches the glob
+// (the "files" search_type — D-46: the same walker, name-matching mode).
+// Sorted by mtime descending (the rg --sortr=modified shape the tool face
+// documented), bounded by limit.
+func FileListFiles(root, fileGlob string, limit int) (string, string, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	globRe, err := globToRegexp(fileGlob)
+	if err != nil {
+		return "", "", fmt.Errorf("bad glob: %w", err)
+	}
+	type hit struct {
+		path string
+		mod  int64
+	}
+	var mu sync.Mutex
+	var hits []hit
+	skip := map[string]bool{}
+	for _, f := range strings.Fields(searchSkipDirs) {
+		skip[f] = true
+	}
+	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			return nil
 		}
-		right.Stdin = r
-		right.Stdout = stdout
-		right.Stderr = stderr
-		if err := left.Start(); err != nil {
-			return err
+		if d.IsDir() {
+			if p != root && skip[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		if err := right.Start(); err != nil {
-			_ = left.Process.Kill()
-			return err
+		if globRe != nil && !globRe.MatchString(d.Name()) {
+			return nil
 		}
-		errL := left.Wait()
-		errR := right.Wait()
-		if errR != nil {
-			return errR
+		fi, err := d.Info()
+		if err != nil {
+			return nil
 		}
-		return errL
+		mu.Lock()
+		hits = append(hits, hit{p, fi.ModTime().UnixNano()})
+		mu.Unlock()
+		return nil
+	})
+	sort.Slice(hits, func(i, j int) bool { return hits[i].mod > hits[j].mod })
+	if len(hits) > limit {
+		hits = hits[:limit]
 	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	return cmd.Run()
+	var b strings.Builder
+	for _, h := range hits {
+		b.WriteString(h.path)
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String()), "", nil
 }
 
-func indexOfStr(args []string, tok string) int {
-	for i, a := range args {
-		if a == tok {
-			return i
-		}
+// globToRegexp translates a file-glob (`*.go`, `Makefile`, `*.{ts,tsx}`-less
+// form: plain suffix or exact name) into a name matcher. Only the shell
+// shapes file_search documented survive: exact name, `*.ext`, `*substr*`.
+func globToRegexp(g string) (*regexp.Regexp, error) {
+	g = strings.TrimSpace(g)
+	if g == "" || g == "*" {
+		return nil, nil
 	}
-	return -1
+	var b strings.Builder
+	b.WriteString("^")
+	if strings.HasPrefix(g, "*") && strings.HasSuffix(g, "*") {
+		b.WriteString(".*")
+		b.WriteString(regexp.QuoteMeta(strings.Trim(g, "*")))
+		b.WriteString(".*$")
+	} else if strings.HasPrefix(g, "*") {
+		b.WriteString(".*")
+		b.WriteString(regexp.QuoteMeta(strings.TrimPrefix(g, "*")))
+		b.WriteString("$")
+	} else if strings.HasSuffix(g, "*") {
+		b.WriteString(regexp.QuoteMeta(strings.TrimSuffix(g, "*")))
+		b.WriteString(".*$")
+	} else {
+		b.WriteString(regexp.QuoteMeta(g))
+		b.WriteString("$")
+	}
+	return regexp.Compile(b.String())
 }
 
 // CaptureTailFile reads the last ≤maxBytes bytes of a capture file for the

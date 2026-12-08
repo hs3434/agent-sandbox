@@ -290,6 +290,9 @@ func (s *Server) toolFileSearch(ctx context.Context, args json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
+	if res.Matches == nil {
+		res.Matches = []string{} // null vs [] — agents read the shape, not the absence
+	}
 	out := map[string]any{"matches": res.Matches, "type": res.Type, "engine": res.Engine}
 	if res.Diagnostics != "" {
 		out["diagnostics"] = res.Diagnostics

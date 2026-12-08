@@ -551,11 +551,12 @@ type FileSearchQuery struct {
 	Pattern  string
 	FileGlob string
 	Limit    int
+	Mode     string // "content" (default) | "files"
 }
 
 func (c *CompanionClient) FileSearchViaProtocol(ctx context.Context, p FileSearchQuery) (string, string, error) {
 	res, err := c.Call(ctx, "file.search", map[string]any{
-		"root": p.Root, "pattern": p.Pattern, "glob": p.FileGlob, "limit": p.Limit})
+		"root": p.Root, "pattern": p.Pattern, "glob": p.FileGlob, "limit": p.Limit, "mode": p.Mode})
 	if err != nil {
 		return "", "", err
 	}

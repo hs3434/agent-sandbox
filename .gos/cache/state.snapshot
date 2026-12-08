@@ -9,86 +9,88 @@
     "BUILD"
   ],
   "intent": {
-    "summary": "win companion async shell: powershell default (drop gitbash dependency)",
+    "summary": "file_search builtin engine: companion-internal walker replaces rg dependency (rg path deleted)",
     "confirmed": true,
     "confirmation": {
       "mode": "headless-auto",
-      "ts": "2026-12-08T03:36:35.572Z"
+      "ts": "2026-12-08T06:53:37.498Z"
     }
   },
   "approvals": {
-    "THINK": "2026-12-08T03:37:47.548Z"
+    "THINK": "2026-12-08T06:55:27.543Z"
   },
-  "spec_path": ".gos/task/139f297d/spec.md",
-  "plan_path": ".gos/task/139f297d/plan.md",
+  "spec_path": ".gos/task/abb92afc/spec.md",
+  "plan_path": ".gos/task/abb92afc/plan.md",
   "project": false,
   "requirements": [
     {
       "id": "R-01",
-      "text": "win companion async shell: powershell default (drop gitbash dependency)",
+      "text": "file_search builtin engine: companion-internal walker replaces rg dependency (rg path deleted)",
       "phase": null,
       "level": 2
     }
   ],
   "decisions": [
     {
-      "id": "D-45",
-      "title": "windows async wrapper shell = powershell.exe only (gitbash path silenced; user ruling 2026-12-08)",
+      "id": "D-46",
+      "title": "file_search builtin engine: companion-internal walker, rg path deleted (user ruling 2026-12-08)",
+      "status": "open",
+      "covered": false
+    },
+    {
+      "id": "D-47",
+      "title": "engine lives in the companion server: one walker serves companion RPC (machines) and host-side walk (docker axis)",
       "status": "open",
       "covered": false
     }
   ],
-  "observable_truths": [
-    {
-      "id": "T1",
-      "description": "win companion async exec runs powershell 5.1: PS-native syntax works, capture carries UTF-8 CJK, exit file records exited(0)/exited(3)/signaled per wrapper contract",
-      "verified": true,
-      "evidence": {
-        "command": "ssh -i ~/.ssh/windows_rsa hs3434@192.168.90.253 'type C:\\Users\\hs3434\\.sandboxd-server\\procs\\exit-cp-1796710815857233200'",
-        "output_excerpt": "exit code 3 recorded by powershell wrapper exit file",
-        "artifact_path": "cmd/sandboxd/assets/manifest.json",
-        "manual": true
-      }
-    }
-  ],
+  "observable_truths": [],
   "gaps": [],
   "activation_source": "headless",
-  "task_head": "139f297dbc3c98a16aeb06f85764431c198daa00",
+  "task_head": "abb92afcff13fb27775c72ea2328de22bcb6e209",
   "spec_gate_version": 2,
-  "spec_sha256": "e52bc6280fa8bb982a59909f99107314facb449586ebb61e6553c197b42c6e7f",
+  "spec_sha256": "89462e9a189f429a47d244bb55f9425297600046fe75288b767dd119d1c59f5b",
   "plan_snapshot": {
     "tasks": [
       {
         "id": "T1",
         "covers": [
-          "D-45"
+          "D-46",
+          "D-47"
         ],
         "files": [
-          "cmd/sandboxd-server/proc_windows.go",
+          "pkg/companion/filesvc.go",
+          "pkg/companion/filesvc_test.go",
+          "pkg/shell/search.go",
+          "pkg/shell/search_test.go",
+          "pkg/shell/dialect.go",
+          "internal/orchestrator/face.go",
+          "cmd/sandboxd/adapters.go",
           "cmd/sandboxd-server/main.go",
-          "cmd/sandboxd-server/proc_unix.go",
-          ".gitignore"
+          "internal/mcpserver/tools.go",
+          "pkg/container/backend.go",
+          "pkg/remote/companion_client.go"
         ],
         "wave": 1
       },
       {
         "id": "T2",
         "covers": [
-          "D-45"
+          "D-46",
+          "D-47"
         ],
         "files": [
           "cmd/sandboxd/assets/manifest.json",
           "cmd/sandboxd/assets/sandboxd-server-linux",
-          "cmd/sandboxd/assets/sandboxd-server-windows",
-          "internal/deploy/deploy.go",
-          "internal/deploy/deploy_test.go"
+          "cmd/sandboxd/assets/sandboxd-server-windows"
         ],
         "wave": 1
       },
       {
         "id": "T3",
         "covers": [
-          "D-45"
+          "D-46",
+          "D-47"
         ],
         "files": [
           "CHANGELOG.md"
@@ -98,7 +100,8 @@
       {
         "id": "T4",
         "covers": [
-          "D-45"
+          "D-46",
+          "D-47"
         ],
         "files": [
           "CHANGELOG.md"
@@ -108,7 +111,7 @@
     ],
     "audit": [
       {
-        "at": "2026-12-08T06:22:48.925Z",
+        "at": "2026-12-08T07:22:52.477Z",
         "what": "lazy-freeze"
       }
     ],
@@ -121,7 +124,7 @@
   },
   "lazy_freeze_audit": [
     {
-      "at": "2026-12-08T06:22:48.925Z",
+      "at": "2026-12-08T07:22:52.477Z",
       "what": "lazy-freeze:plan"
     }
   ],
@@ -131,7 +134,7 @@
       "unit": "all-waves (auto at commit)",
       "done": "T1,T2,T3,T4",
       "remaining": "",
-      "at": "2026-12-08T06:22:49.150Z"
+      "at": "2026-12-08T07:22:52.620Z"
     }
   ]
 }

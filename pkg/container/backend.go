@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hs3434/agent-sandbox/pkg/companion"
+
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -935,6 +937,30 @@ func (b *Backend) WriteFile(ctx context.Context, id resource.ResourceID, path, c
 		return err
 	}
 	return b.writeFileViaExec(ctx, name, path, content)
+}
+
+// BuiltinSearch runs the companion walker host-side over the container's
+// workdir (D-47: one engine, both axes). Root translation reuses hostPath:
+// "." → the env workdir; explicit /workspace/... paths land at the same
+// host files. The container runtime itself is not consulted — the bind
+// mount IS the container's file truth for search purposes.
+func (b *Backend) BuiltinSearch(ctx context.Context, id resource.ResourceID, root, pattern, fileGlob string, limit int) (string, string, error) {
+	name := b.containerName(id)
+	hostRoot, err := b.hostPath(name, root)
+	if err != nil {
+		return "", "", fmt.Errorf("search root %q: %w", root, err)
+	}
+	return companion.FileSearch(hostRoot, pattern, fileGlob, limit)
+}
+
+// BuiltinListFiles is the files-mode twin (D-46): same walker, name match.
+func (b *Backend) BuiltinListFiles(_ context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
+	name := b.containerName(id)
+	hostRoot, err := b.hostPath(name, root)
+	if err != nil {
+		return "", "", fmt.Errorf("search root %q: %w", root, err)
+	}
+	return companion.FileListFiles(hostRoot, fileGlob, limit)
 }
 
 // BuildOptions tunes container_build.
