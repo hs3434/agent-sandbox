@@ -180,30 +180,30 @@ PTY 驱动）——shell_exec description 携带指引：
 Agent 自建凭证（userland，AD-013），平台审计不承诺脱敏
 ```
 
-### 4.0.2 Windows 原生 exe 编码边界（2026-12-16，win-build 实测定案）
+### 4.0.2 Windows 原生 exe 编码边界（2026-12-16，win-build 实测定案·二次修订）
 
-平台的两层编码加固（D-45 wrapper 强制 UTF-8 console + thin 模式命令
-base64 通道）保证 **PowerShell 收到的命令字符串精确无损**；但命令字符串
-转交**原生 exe**（git.exe 等 MinGW 构建程序）时，目标进程 CRT 内部按
-系统 ANSI 代码页（GBK 936）做 UTF-16→char* 转换，无法映射的字符变
-`?`——**发生在目标进程内部，工具层不可修复**。实测矩阵（win-build，
-EncodedCommand 保证 PS 字符串完美的前提下）：
+**数据层无损坏**：git for Windows 收到 UTF-16 argv 后内部正确转 UTF-8 存储。
+win-build 字节级实测（对象原始字节经 `cmd /c` 重定向采集）：PS argv、
+cmd /c 转发、`CreateProcessW` 直连、`-F` 读 UTF-8 文件，四个通道的
+`git commit -m "中文"` 对象库字节全部为干净 UTF-8。早期"对象库存 `?`"
+的判定系读回方法缺陷（`git log` 输出经 PowerShell 字符串管道时按控制台
+代码页 GBK 解码，未映射字节变 `?`——污染发生在观察链，不在数据链）。
+初版矩阵作废，以此为准。
 
-| 通道 | `git commit -m "中文"` 对象库字节 |
-|---|---|
-| PS → git.exe（argv） | `??????A`（损坏） |
-| PS → cmd /c → git.exe | 同样损坏 |
-| `CreateProcessW` 直连 git.exe（不经 shell） | `???E`（同样损坏——CRT 转换在 git 进程内） |
-| PS → git bash（MSYS2，UTF-8 CRT） | `bash通道F`（唯一干净通道） |
-| `-F` 读 UTF-8 文件 | 损坏（git 读文件同样走 ANSI） |
+**唯一的真实边界是显示层**：原生 exe 往管道输出 UTF-8 字节，PowerShell
+用 `[Console]::OutputEncoding`（GBK 936）解码成字符串——`git log` 中文
+显示乱码，字节本身完好。设置 OutputEncoding 无法修复（解码发生在
+PowerShell 捕获原生 stdout 的固定路径上）。
 
 Agent 操作指引（Windows 机器）：
-- 含非 ASCII 的 commit 消息：优先检测 `C:/Program Files/Git/bin/bash.exe`
-  并走 bash 通道；无 bash 则明确告知用户该提交会在对象库损坏，改走
-  GitHub API / 用户本地提交
-- 查看原生 exe 的非 ASCII 输出：重定向到文件（`Out-File -Encoding UTF8`
-  或 cmd `>`）再 `file_read`——字节是干净的，只过滤显示层解码
-- ASCII 命令不受任何影响（矩阵中全部异常仅在非 ASCII 时出现）
+- 含非 ASCII 的 commit 消息**直接提交即可**，数据无损；唯一注意：
+  消息文件用无 BOM UTF-8（`Set-Content -Encoding UTF8` 在 PS 5.1 带
+  BOM，`git -F` 会把 BOM 存进消息——用 `[IO.File]::WriteAllText` 或
+  file_write 通道）
+- 查看原生 exe 的非 ASCII 输出：重定向到文件（`cmd /c "git log > f.txt"`
+  或 `Out-File -Encoding UTF8`）再 `file_read`——字节是干净的，只绕开
+  显示层解码
+- ASCII 命令与输出不受任何影响
 
 ### 4.1 自状态文档（Agent 的记忆，AD-008）
 
