@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -26,10 +27,26 @@ func testTarget() Target {
 	}
 }
 
+// probeLoopback reports whether the loopback sshd answers: the pipeline
+// tests hard-require it (port 39222), and any environment without it —
+// GitHub runners, dev boxes without the testdata setup — must skip
+// instead of failing CI with connection-refused noise.
+func probeLoopback() bool {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:39222", 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func newRemote(t *testing.T) *Backend {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("pipeline test (requires sshd)")
+	}
+	if !probeLoopback() {
+		t.Skip("loopback sshd on 127.0.0.1:39222 not reachable (see testdata setup)")
 	}
 	b, err := Open()
 	if err != nil {
