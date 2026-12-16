@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fix README staleness: tool count 17 → 19 (async_list/async_read/async_kill shipped with the handle ledger), and the pkg/shell directory line now names the builtin search engine that D-46 installed instead of the removed rg→grep sweep (docs-only) [2026-12-16]
+
 - Fix builtin file_search walker on real windows trees so NTFS junction loops never recurse the sweep, enumeration runs as a fixed 16-worker pool over a mutex queue after the channel-fed version deadlocked, and the per-request watchdog moves to 240s below the 300s ceiling for genuinely huge trees (D-46) [2026-12-08]
 
 
