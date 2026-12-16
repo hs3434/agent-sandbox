@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // Size caps (D-07/D-25). 10MB file → ~13.4MB base64 line; 32MB framing
@@ -82,29 +84,16 @@ var gbkDecode = func() map[string]rune {
 	return m
 }()
 
-// decodeGBK decodes GBK bytes to UTF-8; unknown sequences become U+FFFD
-// (never raises — Python parity level 4).
+// decodeGBK decodes GBK/GB18030 bytes to UTF-8; unknown sequences become
+// U+FFFD (never raises — Python parity level 4). Full-width decoding rides
+// golang.org/x/text (GB18030 is the GBK superset): the earlier 10-char
+// hand table decoded only its own test fixtures.
 func decodeGBK(raw []byte) string {
-	var b strings.Builder
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c < 0x80 {
-			b.WriteByte(c)
-			continue
-		}
-		if i+1 >= len(raw) {
-			b.WriteRune('\uFFFD')
-			break
-		}
-		if r, ok := gbkDecode[string(raw[i:i+2])]; ok {
-			b.WriteRune(r)
-			i++
-			continue
-		}
-		b.WriteRune('\uFFFD')
-		i++
+	out, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw)
+	if err != nil || out == nil {
+		return strings.Repeat("\uFFFD", len(raw))
 	}
-	return b.String()
+	return string(out)
 }
 
 // IsBinary sniffs for NUL bytes — the cheapest reliable binary signal.

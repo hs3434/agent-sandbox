@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hs3434/agent-sandbox/pkg/file"
 )
 
 // Session is a persistent shell on the target: one long-lived process with
@@ -77,12 +79,19 @@ var (
 )
 
 // drain reads the session's stdout forever, watching for END markers.
+// Output bytes decode through the four-level text detector: a Windows
+// target emits in its console codepage (GBK on zh-CN), not UTF-8 — the
+// naive string(buf) cast mangled every non-ASCII byte. The detector is
+// byte-safe for ASCII (passthrough) and recovers GBK/UTF-8/UTF-16 text.
+// A multi-byte sequence split across Read chunks decodes as two chunks;
+// at 32KB boundaries this is a cosmetic edge, and the marker grammar
+// (pure ASCII) is immune.
 func (s *Session) drain(r io.Reader) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			s.consume(string(buf[:n]))
+			s.consume(string(file.DecodeText(buf[:n])))
 		}
 		if err != nil {
 			s.mu.Lock()

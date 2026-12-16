@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hs3434/agent-sandbox/pkg/container"
+	"github.com/hs3434/agent-sandbox/pkg/file"
 	"github.com/hs3434/agent-sandbox/pkg/resource"
 	"github.com/hs3434/agent-sandbox/pkg/shell"
 	"github.com/hs3434/agent-sandbox/pkg/store"
@@ -617,7 +618,7 @@ func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
 					res["output"] = ""
 					res["note"] = "zero bytes captured"
 				default:
-					res["output"] = clipStr(string(data))
+					res["output"] = clipStr(string(file.DecodeText(data)))
 				}
 			} else {
 				res["output"] = ""
