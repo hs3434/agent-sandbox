@@ -12,6 +12,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -302,15 +303,34 @@ func (b *Backend) Exec(ctx context.Context, machine, cmd string, opts ...ExecOpt
 	ecmd.Cancel = func() error { return ecmd.Process.Kill() } // hard kill on expiry
 	ecmd.WaitDelay = 2 * time.Second                          // close pipes even if ssh lingers
 	if windowsMode {
-		ecmd.Stdin = strings.NewReader(cmd + "\nexit\n")
+		// Encoding hardening (sandbox-mcp lesson): the stdin script is
+		// decoded by PowerShell with the console's active codepage, so
+		// non-ASCII command text rides as base64 and is rehydrated inside
+		// PowerShell as an exact UTF-16 string — see shell.PowerShell
+		// FrameCommand. Output decodes with the four-level detector
+		// instead of assuming raw bytes are ASCII.
+		inner := cmd
+		if !strings.HasPrefix(cmd, "$__sb_cmd") {
+			b64 := base64.StdEncoding.EncodeToString([]byte(cmd))
+			inner = fmt.Sprintf(`[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')) | Invoke-Expression`, b64)
+		}
+		ecmd.Stdin = strings.NewReader(inner + "\nexit\n")
 	}
 	var out, errBuf bytes.Buffer
 	ecmd.Stdout = &out
 	ecmd.Stderr = &errBuf
 	start := time.Now()
 	runErr := ecmd.Run()
+	var stdoutText string
+	if windowsMode {
+		// PS emits in the OEM/console codepage; the four-level detector
+		// (BOM → UTF-8 → GBK → replace) recovers exact text where valid.
+		stdoutText = string(file.DecodeText(out.Bytes()))
+	} else {
+		stdoutText = out.String()
+	}
 	res := ExecResult{
-		Stdout:   clipStr(out.String()),
+		Stdout:   clipStr(stdoutText),
 		Stderr:   clipStr(errBuf.String()),
 		Duration: time.Since(start),
 	}
