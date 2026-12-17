@@ -30,13 +30,28 @@ type Session struct {
 	mu        sync.Mutex
 	pending   string        // marker awaiting its END frame
 	count     int           // sends so far (marker uniqueness)
-	lines     []string      // accumulated output of the pending command
+	head      strings.Builder    // output head — capped (bounded memory)
+	headDone  bool               // head full → everything goes to tail only
+	tail      []string           // output tail — capped line deque
+	tailBytes int                // tail byte budget accounting
 	exitCode  int           // exit code from the last completed command
 	done      chan struct{} // closed when the pending command's marker arrived
 	closed    bool
 	state     string          // ready | terminated
 	deathHook func(id string) // fired once on drain exit (unexpected death, not Close)
 }
+
+// Bounded-output model (Python parity: shell head_size/tail_size, 50KB
+// each): a hung command spraying output can no longer grow the session
+// without limit — head keeps the opening bytes (command echo, first
+// errors), tail keeps the latest bytes (where hang diagnostics live),
+// the middle is dropped. Both caps are compile-time constants: sessions
+// are per-user runtime objects, not config surface (AD-026 keeps config
+// minimal); revisit only with a real operator demand.
+const (
+	headCap = 50 * 1024
+	tailCap = 50 * 1024
+)
 
 // NewSession wires a session to transport-level pipes.
 func NewSession(id, env string, d Dialect, stdin func([]byte) error, stdout io.Reader, teardown func()) *Session {
@@ -63,13 +78,49 @@ func (s *Session) OnDeath(fn func(id string)) {
 	s.mu.Unlock()
 }
 
+// storeOutput appends one chunk under the head/tail caps. Caller holds mu.
+func (s *Session) storeOutput(chunk string) {
+	if chunk == "" {
+		return
+	}
+	if !s.headDone {
+		room := headCap - s.head.Len()
+		if room > 0 {
+			if len(chunk) <= room {
+				s.head.WriteString(chunk)
+				return
+			}
+			s.head.WriteString(chunk[:room])
+			chunk = chunk[room:]
+		}
+		s.headDone = true
+	}
+	// tail: keep the LAST tailCap bytes (whole lines preferred — drop from
+	// the front of the deque until the budget fits)
+	s.tail = append(s.tail, chunk)
+	s.tailBytes += len(chunk)
+	for s.tailBytes > tailCap && len(s.tail) > 1 {
+		s.tailBytes -= len(s.tail[0])
+		s.tail = s.tail[1:]
+	}
+}
+
+// joined returns the bounded view: head + elision marker + tail. Caller
+// holds mu.
+func (s *Session) joined() string {
+	if !s.headDone {
+		return s.head.String()
+	}
+	return s.head.String() + "\n...[output truncated]...\n" + strings.Join(s.tail, "")
+}
+
 // Snapshot returns the accumulated residual output WITHOUT clearing it
 // (spec C-5: pseudo-handle reads are non-destructive — re-reads are stable,
 // and a timed-out Send's late marker can never steal lines from a read).
 func (s *Session) Snapshot() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return strings.Join(s.lines, "\n")
+	return s.joined()
 }
 
 var (
@@ -125,7 +176,7 @@ func (s *Session) consume(chunk string) {
 	if m := markerEndRe.FindStringSubmatch(chunk); m != nil && m[1] == s.pending {
 		// text before the marker on the same line belongs to the payload
 		before := chunk[:strings.Index(chunk, "__SB_END_"+m[1]+"__")]
-		s.lines = append(s.lines, splitKeep(before)...)
+		s.storeOutput(before)
 		fmt.Sscanf(m[2], "%d", &s.exitCode)
 		s.pending = ""
 		select {
@@ -135,25 +186,7 @@ func (s *Session) consume(chunk string) {
 		}
 		return
 	}
-	s.lines = append(s.lines, splitKeep(chunk)...)
-}
-
-// splitKeep splits a chunk into clean lines, keeping a trailing partial line
-// for later chunks to complete.
-func splitKeep(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	parts := strings.Split(s, "\n")
-	if len(parts) > 0 && parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	var out []string
-	for _, p := range parts {
-		p = strings.TrimRight(p, "\r")
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	s.storeOutput(chunk)
 }
 
 // Send runs one command inside the session and blocks until its END marker
@@ -172,7 +205,10 @@ func (s *Session) Send(cmd string, timeout time.Duration) (output string, exitCo
 	marker := fmt.Sprintf("%d%x", time.Now().UnixNano(), s.count)
 	s.count++
 	s.pending = marker
-	s.lines = nil
+	s.head.Reset()
+	s.headDone = false
+	s.tail = nil
+	s.tailBytes = 0
 	s.exitCode = 0
 	s.done = make(chan struct{})
 	s.mu.Unlock()
@@ -193,16 +229,22 @@ func (s *Session) Send(cmd string, timeout time.Duration) (output string, exitCo
 		// its text then shows up in Read())
 		s.mu.Lock()
 		s.pending = ""
-		out := strings.Join(s.lines, "\n")
-		s.lines = nil
+		out := s.joined()
+		s.head.Reset()
+		s.headDone = false
+		s.tail = nil
+		s.tailBytes = 0
 		s.mu.Unlock()
 		return out, 124, fmt.Errorf("session %s: command timed out after %s (session stays alive; output so far kept)", s.ID, timeout)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := strings.Join(s.lines, "\n")
-	s.lines = nil
+	out := s.joined()
+	s.head.Reset()
+	s.headDone = false
+	s.tail = nil
+	s.tailBytes = 0
 	return out, s.exitCode, nil
 }
 

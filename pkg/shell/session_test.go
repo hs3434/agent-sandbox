@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"strings"
 	"io"
 	"regexp"
 	"testing"
@@ -89,7 +90,8 @@ func TestSnapshotNonDestructive(t *testing.T) {
 	go fakeShell(pw, sInR, "0")
 	_, _, _ = s.Send("echo one", 3*time.Second)
 	s.mu.Lock()
-	s.lines = []string{"residual-a", "residual-b"} // simulate background output
+	s.storeOutput("residual-a\n") // simulate background output
+	s.storeOutput("residual-b\n")
 	s.mu.Unlock()
 	first := s.Snapshot()
 	second := s.Snapshot()
@@ -154,5 +156,71 @@ func TestDeathHookTeardownCalled(t *testing.T) {
 	s.Close()
 	if teardownCalls != 1 {
 		t.Fatalf("Close after death re-ran teardown (%d calls)", teardownCalls)
+	}
+}
+
+// TestBoundedOutputUnderFlood: a hung command spraying output must not
+// grow the session without limit — head keeps the opening bytes, tail the
+// latest, the middle is elided. The Python predecessor shipped this bound
+// (head_size/tail_size, 50KB each); this pins the Go parity.
+func TestBoundedOutputUnderFlood(t *testing.T) {
+	pr, _ := io.Pipe()
+	s := NewSession("t-flood", "env", PosixDialect{},
+		func(p []byte) error { return nil },
+		pr, func() {})
+	s.mu.Lock()
+	s.pending = "abc" // a command "in flight"
+	s.mu.Unlock()
+	// 10MB of spray in 32KB chunks — unbounded code would hold all of it.
+	unit := strings.Repeat("x", 32*1024)
+	for i := 0; i < 320; i++ {
+		s.consume(unit)
+	}
+	s.mu.Lock()
+	joined := s.joined()
+	s.mu.Unlock()
+	if len(joined) > 2*50*1024+200 { // headCap + tailCap + elision marker slack
+		t.Fatalf("unbounded output: %d bytes retained", len(joined))
+	}
+	if !strings.HasPrefix(joined, "xxx") {
+		t.Fatal("head lost: opening bytes must be kept")
+	}
+	if !strings.HasSuffix(joined, "xxx") {
+		t.Fatal("tail lost: latest bytes must be kept")
+	}
+	if !strings.Contains(joined, "[output truncated]") {
+		t.Fatal("elision marker missing")
+	}
+	// head stickiness: content stored BEFORE the head filled must survive
+	// any amount of later spray; content stored after (tail land) may be
+	// evicted — that is the contract, so assert both sides.
+	s2 := NewSession("t-flood2", "env", PosixDialect{},
+		func(p []byte) error { return nil },
+		pr, func() {})
+	s2.mu.Lock()
+	s2.pending = "abc"
+	s2.storeOutput("HEADMARK\n") // head still empty → sticky forever
+	s2.mu.Unlock()
+	for i := 0; i < 320; i++ {
+		s2.consume(unit)
+	}
+	s2.mu.Lock()
+	joined2 := s2.joined()
+	s2.mu.Unlock()
+	if !strings.Contains(joined2, "HEADMARK") {
+		t.Fatal("early marker evicted — head is not sticky")
+	}
+	// tail land: a marker stored post-fill gets evicted by later spray
+	s.mu.Lock()
+	s.storeOutput("TAILMARK\n")
+	s.mu.Unlock()
+	for i := 0; i < 320; i++ {
+		s.consume(unit)
+	}
+	s.mu.Lock()
+	joined3 := s.joined()
+	s.mu.Unlock()
+	if strings.Contains(joined3, "TAILMARK") {
+		t.Fatal("tail-land marker survived 10MB spray — tail is not bounded")
 	}
 }

@@ -31,15 +31,15 @@ func TestDrainDecodesGBKOutput(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	out := strings.Join(s.LinesForTest(), "\n")
+	out := s.OutputForTest()
 	if !strings.Contains(out, "原生中文A") {
 		t.Fatalf("GBK output mangled: %q", out)
 	}
 }
 
-// LinesForTest exposes accumulated lines (test-only accessor).
-func (s *Session) LinesForTest() []string {
+// OutputForTest exposes the accumulated bounded output (test-only accessor).
+func (s *Session) OutputForTest() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.lines...)
+	return s.joined()
 }
