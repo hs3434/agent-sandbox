@@ -85,6 +85,28 @@ sandboxd -config sandbox.yaml -http :8011 \
   -auth tokens.txt                            # Bearer 令牌文件（一行一个，0600）
 ```
 
+#### 容器部署（ghcr.io 镜像）
+
+不打 tag 之前也可以直接拉镜像（tag 推送后 ghcr 自动多架构发布）：
+
+```bash
+# 一条命令: 生成 sandbox.yaml 骨架 + 随机 Bearer token + 空闲端口 + 起 compose
+curl -fsSL https://raw.githubusercontent.com/hs3434/agent-sandbox/main/scripts/bootstrap-container.sh | sh
+# 或分步: 参考接线在 docker-compose.image.yml
+docker run -d --name sandboxd -p 8011:8011 \
+  -v $PWD/sandbox.yaml:/etc/sandboxd/sandbox.yaml:ro \
+  -v $PWD/tokens.txt:/etc/sandboxd/tokens.txt:ro \
+  -v $PWD/ssh:/etc/sandboxd/ssh:ro \
+  -v $PWD/work:/var/lib/sandboxd/work \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  ghcr.io/hs3434/agent-sandbox:v0.2.0 \
+  -config /etc/sandboxd/sandbox.yaml -http :8011 -auth /etc/sandboxd/tokens.txt
+```
+
+镜像内 daemon 以 root 跑——容器就是声明出来的信任域（与 D-17 同一裁决：compose 文件即信任决策），root 让挂载的宿主配置/私钥（0600）免于 uid 匹配问题，也无需 docker.sock 组接线。注意 **rootless docker 宿主**：userns 映射使宿主 socket 从任何容器内都不可达——这类宿主请部署裸二进制（docker 轴会诚实报 socket 不可达，ssh 轴正常）。
+
+配套：`scripts/install.sh`（二进制路——下载 Release 归档装到 PATH + sandbox.yaml 骨架 + 可选 systemd user 服务）、`scripts/bootstrap-container.sh`（容器路——上文一条命令）。
+
 ### 4. 之后发生什么（全自动）
 
 | 阶段 | 行为 |

@@ -6,6 +6,15 @@
 # work_home / work_home_host below and docker.containerized=true in the
 # config. Validate fails fast at startup if the pair is incomplete.
 #
+# Identity: the daemon runs as root inside the container — the container
+# is a declared trust domain (the operator's compose file IS the decision,
+# same philosophy as D-17 for ssh targets). Root sidesteps bind-mount
+# identity (host-owned config/keys stay readable) and needs no docker.sock
+# group wiring. Note: on rootless-docker hosts the userns mapping makes
+# the host socket unreachable from inside ANY container — those hosts
+# should deploy the bare binary instead (the docker axis dies with the
+# daemon honestly reporting the unreachable socket; the ssh axis works).
+#
 # Files expected next to this compose file:
 #   sandbox.yaml   — daemon config; MUST set docker.containerized=true and
 #                    docker.work_home_host pointing at the HOST-side work
@@ -17,26 +26,25 @@ services:
     image: ghcr.io/hs3434/agent-sandbox:latest
     container_name: sandboxd
     restart: unless-stopped
-    init: true # tini as PID 1 — defense in depth on top of the in-process reaper
+    # the image's own tini is PID 1 (zombie reaping) — do NOT add init:true,
+    # two inits fight over the reaper seat (e2e lesson: TINI_SUBREAPER warn)
     ports:
-      - "8011:8011"
+      # host-side port overridable via .env (SBX_PORT) — busy 8011 on the
+      # operator's machine is a common first-run failure
+      - "${SBX_PORT:-8011}:8011"
     volumes:
-      - ./sandbox.yaml:/home/sandboxd/sandbox.yaml:ro
-      - ./tokens.txt:/home/sandboxd/tokens.txt:ro
-      - ./ssh:/home/sandboxd/.ssh:ro
+      - ./sandbox.yaml:/etc/sandboxd/sandbox.yaml:ro
+      - ./tokens.txt:/etc/sandboxd/tokens.txt:ro
+      - ./ssh:/etc/sandboxd/ssh:ro
       # work_home: the daemon's state/audit/capture dir. The HOST path of
       # this bind must equal docker.work_home_host in sandbox.yaml (§13.1)
-      - ./work:/home/sandboxd/work
+      - ./work:/var/lib/sandboxd/work
       # THE gate: host docker daemon access (docker-out-of-docker)
       - /var/run/docker.sock:/var/run/docker.sock
     command:
       - -config
-      - /home/sandboxd/sandbox.yaml
+      - /etc/sandboxd/sandbox.yaml
       - -http
       - :8011
       - -auth
-      - /home/sandboxd/tokens.txt
-    # docker.sock group id is host-specific; add it at runtime (find yours:
-    # stat -c %g /var/run/docker.sock)
-    group_add:
-      - "${DOCKER_GID:-999}"
+      - /etc/sandboxd/tokens.txt
