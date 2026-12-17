@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -148,13 +147,63 @@ func TestSessionCap(t *testing.T) {
 	b := newRemote(t)
 	connect(b, t)
 	// SessionCap default 4: opening beyond the cap must fail fast with a
-	// clear error, not queue (guard against conhost leak accumulation)
+	// clear error, not queue (guard against conhost leak accumulation).
+	// Exercise the real OpenSession entry — a private-method test here is
+	// what let the acquire/release wire-up rot for its whole life.
+	ctx := context.Background()
 	var lastErr error
 	for i := 0; i < 6; i++ {
-		lastErr = b.openSession("loopback-test", fmt.Sprintf("cap-test-%d", i))
+		_, _, teardown, err := b.OpenSession(ctx, "loopback-test", "sh")
+		if err != nil {
+			lastErr = err
+			break
+		}
+		defer teardown() // hold all four: cap counts concurrent sessions
 	}
 	if lastErr == nil || !isSessionCapErr(lastErr) {
-		t.Fatalf("want session-cap error after 4 sessions, got %v", lastErr)
+		t.Fatalf("want session-cap error after 4 concurrent sessions, got %v", lastErr)
+	}
+}
+
+func TestSessionCapReleasedOnTeardown(t *testing.T) {
+	b := newRemote(t)
+	connect(b, t)
+	// The leak shape that shipped: open 4, close all 4, then the 5th open
+	// must SUCCEED (cap counts concurrent sessions, not lifetime opens).
+	ctx := context.Background()
+	for i := 0; i < 4; i++ {
+		_, _, teardown, err := b.OpenSession(ctx, "loopback-test", "sh")
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		teardown()
+	}
+	if _, _, _, err := b.OpenSession(ctx, "loopback-test", "sh"); err != nil {
+		t.Fatalf("5th open after 4 teardowns must succeed (cap is concurrent, got %v)", err)
+	}
+}
+
+func TestSessionCapConcurrentHeld(t *testing.T) {
+	b := newRemote(t)
+	connect(b, t)
+	// 4 concurrent holds exhaust the cap; teardown of one frees exactly
+	// one slot — no over-release (regression guard for double-teardown).
+	ctx := context.Background()
+	teardowns := make([]func(), 0, 4)
+	for i := 0; i < 4; i++ {
+		_, _, teardown, err := b.OpenSession(ctx, "loopback-test", "sh")
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		teardowns = append(teardowns, teardown)
+	}
+	if _, _, _, err := b.OpenSession(ctx, "loopback-test", "sh"); !isSessionCapErr(err) {
+		t.Fatalf("want cap error while 4 held, got %v", err)
+	}
+	teardowns[0]()
+	teardowns[0]() // double call: must not free two slots
+	if _, _, _, err := b.OpenSession(ctx, "loopback-test", "sh"); err != nil {
+		t.Fatalf("open after one release (double-teardown guarded): %v", err)
 	}
 }
 

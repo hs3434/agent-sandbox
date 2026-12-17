@@ -348,6 +348,9 @@ func (b *Backend) Exec(ctx context.Context, machine, cmd string, opts ...ExecOpt
 
 // openSession registers a concurrent session under the per-machine cap
 // (guard against server-side process-tree accumulation — AD-028).
+// The matching releaseSession must run exactly once per successful
+// acquire — wire both into OpenSession/teardown or the cap degenerates
+// into a lifetime limit (and the guard never fires at all).
 func (b *Backend) openSession(machine, purpose string) error {
 	b.mu.Lock()
 	st, ok := b.machines[machine]
@@ -362,6 +365,21 @@ func (b *Backend) openSession(machine, purpose string) error {
 	}
 	st.sessions++
 	return nil
+}
+
+// releaseSession returns one acquired slot (inverse of openSession).
+func (b *Backend) releaseSession(machine string) {
+	b.mu.Lock()
+	st, ok := b.machines[machine]
+	b.mu.Unlock()
+	if !ok {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.sessions > 0 {
+		st.sessions--
+	}
 }
 
 // ReadFile reads via SFTP (byte stream — no encoding issues, thin-mode tier ✅).
@@ -440,22 +458,39 @@ func (b *Backend) OpenSession(ctx context.Context, machine, shellCmd string) (io
 			shellCmd = "/bin/sh"
 		}
 	}
+	// Session-cap acquire (AD-028 conhost-leak guard) BEFORE spawning the
+	// ssh child; released by the returned teardown (and the death hook in
+	// the orchestrator, which calls this same teardown). Without the wire-
+	// up the cap counter never moves and the guard is decorative.
+	if err := b.openSession(machine, ""); err != nil {
+		return nil, nil, nil, err
+	}
+	acquired := true
 	ecmd := exec.CommandContext(ctx, "ssh", append(b.sshBaseArgs(st), shellCmd)...)
 	ecmd.Cancel = func() error { return ecmd.Process.Kill() }
 	ecmd.WaitDelay = 2 * time.Second
 	stdin, err := ecmd.StdinPipe()
 	if err != nil {
+		b.releaseSession(machine)
 		return nil, nil, nil, fmt.Errorf("session stdin: %w", err)
 	}
 	stdout, err := ecmd.StdoutPipe()
 	if err != nil {
+		b.releaseSession(machine)
 		return nil, nil, nil, fmt.Errorf("session stdout: %w", err)
 	}
 	ecmd.Stderr = ecmd.Stdout // merge: marker framing tolerates either stream
 	if err := ecmd.Start(); err != nil {
+		b.releaseSession(machine)
 		return nil, nil, nil, fmt.Errorf("session start: %w", err)
 	}
 	teardown := func() {
+		// Release the cap slot exactly once per acquire, then kill+wait
+		// the ssh child (Kill on an already-dead pid is a no-op).
+		if acquired {
+			acquired = false
+			b.releaseSession(machine)
+		}
 		_ = stdin.Close()
 		_ = ecmd.Process.Kill()
 		_ = ecmd.Wait()
