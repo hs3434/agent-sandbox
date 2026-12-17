@@ -1,0 +1,42 @@
+# agent-sandbox daemon — containerized deployment (ghcr image).
+#
+# §13.1 dual-path in practice: the daemon runs containerized but manages
+# the HOST docker daemon (socket mount, not DinD), so container_create
+# bind-mounts MUST use host-side paths — hence the paired
+# work_home / work_home_host below and docker.containerized=true in the
+# config. Validate fails fast at startup if the pair is incomplete.
+#
+# Files expected next to this compose file:
+#   sandbox.yaml   — daemon config; MUST set docker.containerized=true and
+#                    docker.work_home_host pointing at the HOST-side work
+#                    dir (e.g. /opt/agent-sandbox/work) — §13.1
+#   tokens.txt     — Bearer tokens, one per line (0600)
+#   ssh/           — private keys referenced by sandbox.yaml machines
+services:
+  sandboxd:
+    image: ghcr.io/hs3434/agent-sandbox:latest
+    container_name: sandboxd
+    restart: unless-stopped
+    init: true # tini as PID 1 — defense in depth on top of the in-process reaper
+    ports:
+      - "8011:8011"
+    volumes:
+      - ./sandbox.yaml:/home/sandboxd/sandbox.yaml:ro
+      - ./tokens.txt:/home/sandboxd/tokens.txt:ro
+      - ./ssh:/home/sandboxd/.ssh:ro
+      # work_home: the daemon's state/audit/capture dir. The HOST path of
+      # this bind must equal docker.work_home_host in sandbox.yaml (§13.1)
+      - ./work:/home/sandboxd/work
+      # THE gate: host docker daemon access (docker-out-of-docker)
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - -config
+      - /home/sandboxd/sandbox.yaml
+      - -http
+      - :8011
+      - -auth
+      - /home/sandboxd/tokens.txt
+    # docker.sock group id is host-specific; add it at runtime (find yours:
+    # stat -c %g /var/run/docker.sock)
+    group_add:
+      - "${DOCKER_GID:-999}"

@@ -70,9 +70,17 @@ func main() {
 		Tenant:   "default",
 	})
 	if err != nil {
-		fatal("docker backend: %v", err)
+		// docker-optional daemon (2026-12-17): a containerized daemon with
+		// no docker.sock mount (or a host without docker) may still serve
+		// the ssh axis — the socket gate is per-axis, not per-daemon. Log
+		// loudly and continue with a nil docker backend; docker-axis tool
+		// calls answer the honest "docker backend unavailable" instead of
+		// the whole daemon refusing to boot.
+		log.Printf("docker axis: %v (docker-axis tools disabled; ssh axis unaffected)", err)
+		dockerBe = nil
+	} else {
+		defer dockerBe.Close()
 	}
-	defer dockerBe.Close()
 
 	// ssh machines (declarative, AD-026): connect each on startup
 	namedBackends := map[string]*remoteMachine{}
@@ -143,7 +151,7 @@ func main() {
 	orch, err := orchestrator.New(orchestrator.Deps{
 		Store:                 st,
 		Audit:                 bus,
-		Backend:               adapter{dockerBe},
+		Backend:               dockerBackendOrNone(dockerBe),
 		Backends:              namedBackendsAsAny(),
 		WorkHome:              cfg.HostWorkHome(),
 		Tenant:                "default",
@@ -156,7 +164,12 @@ func main() {
 			}
 			return rm.EnsureDeployed(ctx, deploy.Trigger(trigger))
 		},
-		ImageLister: func() ([]string, error) { return dockerBe.ListImages(context.Background()) },
+		ImageLister: func() ([]string, error) {
+			if dockerBe == nil {
+				return nil, fmt.Errorf("docker axis unavailable (daemon started without docker.sock)")
+			}
+			return dockerBe.ListImages(context.Background())
+		},
 	})
 	if err != nil {
 		fatal("orchestrator: %v", err)
@@ -201,3 +214,30 @@ func fatal(format string, args ...any) {
 // 数据面方法（Exec/ExecAsync/Kill/ReadFile/WriteFile/Build/ListImages），
 // 签名直通无转换 — face 断言按能力逐个匹配。
 type adapter struct{ *container.Backend }
+
+// dockerBackendOrNone: when the daemon started docker-optional (no
+// docker.sock), the orchestrator's Backend must still be non-nil —
+// DockerBackend is an interface (lifecycleOps, unexported), so the nil
+// case is served by a package-local struct whose two methods answer the
+// honest unavailable error. Type inference at the Deps literal does the
+// interface conversion.
+func dockerBackendOrNone(be *container.Backend) interface {
+	Create(ctx context.Context, name string, spec resource.ExecEnvSpec) (*resource.Meta, error)
+	Remove(ctx context.Context, id resource.ResourceID, purge bool) error
+} {
+	if be == nil {
+		return nilDockerBackend{}
+	}
+	return adapter{be}
+}
+
+type nilDockerBackend struct{}
+
+func (nilDockerBackend) Create(_ context.Context, _ string, _ resource.ExecEnvSpec) (*resource.Meta, error) {
+	return nil, fmt.Errorf("docker axis unavailable (daemon started without docker.sock)")
+}
+
+func (nilDockerBackend) Remove(_ context.Context, _ resource.ResourceID, _ bool) error {
+	return fmt.Errorf("docker axis unavailable (daemon started without docker.sock)")
+}
+

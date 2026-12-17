@@ -49,6 +49,18 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+# Multi-arch index push: ghcr.io via GITHUB_TOKEN (no separate registry
+# account). The manifests reference the per-arch images built above.
+docker_manifests:
+  - name_template: ghcr.io/hs3434/agent-sandbox:{{ .Tag }}
+    image_templates:
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-amd64
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-arm64
+  - name_template: ghcr.io/hs3434/agent-sandbox:latest
+    image_templates:
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-amd64
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-arm64
+
 changelog:
   use: github
   sort: asc
@@ -64,3 +76,33 @@ release:
     {{ .Tag }} — the daemon embeds both companion-server binaries;
     deploy-time verification compares the remote-side sha256 against the
     embedded manifest. Windows builds are windowsgui (no console window).
+
+    Container: `docker pull ghcr.io/hs3434/agent-sandbox:{{ .Tag }}`
+
+dockers:
+  - id: sandboxd-linux-amd64
+    goos: linux
+    goarch: amd64
+    dockerfile: Dockerfile
+    use: buildx
+    image_templates:
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-amd64
+    build_flag_templates:
+      - "--platform=linux/amd64"
+      - "--label=org.opencontainers.image.title=agent-sandbox"
+      - "--label=org.opencontainers.image.source={{ .GitHubURL }}"
+      - "--label=org.opencontainers.image.version={{ .Tag }}"
+      - "--build-arg=VERSION={{ .Tag }}"
+  - id: sandboxd-linux-arm64
+    goos: linux
+    goarch: arm64
+    dockerfile: Dockerfile
+    use: buildx
+    image_templates:
+      - ghcr.io/hs3434/agent-sandbox:{{ .Tag }}-arm64
+    build_flag_templates:
+      - "--platform=linux/arm64"
+      - "--label=org.opencontainers.image.title=agent-sandbox"
+      - "--label=org.opencontainers.image.source={{ .GitHubURL }}"
+      - "--label=org.opencontainers.image.version={{ .Tag }}"
+      - "--build-arg=VERSION={{ .Tag }}"

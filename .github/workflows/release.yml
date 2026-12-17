@@ -7,11 +7,12 @@ on:
 
 permissions:
   contents: write
+  packages: write # ghcr.io image push (GITHUB_TOKEN — no separate registry account)
 
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +31,13 @@ jobs:
 
       - name: Windows build gate
         run: GOOS=windows GOARCH=amd64 go build ./...
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: goreleaser/goreleaser-action@v6
         with:
