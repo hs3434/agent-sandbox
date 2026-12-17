@@ -1,0 +1,40 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      # Full test gate BEFORE cutting a release — a failing main never
+      # ships. (Loopback sshd pipeline tests probe-gate to SKIP on CI;
+      # the windows build check below covers the cross-compile surface.)
+      - name: Test
+        run: go test ./... -timeout 10m
+
+      - name: Windows build gate
+        run: GOOS=windows GOARCH=amd64 go build ./...
+
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

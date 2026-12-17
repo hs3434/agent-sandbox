@@ -23,3 +23,24 @@ jobs:
 
       - name: Test
         run: go test ./... -timeout 10m
+
+  windows-build:
+    # Build-only gate: windows is a release target (goreleaser matrix) and
+    # carries platform-specific code (proc_windows, companion Job Objects,
+    # windowsgui ldflags) that the ubuntu test job never compiles. Catch
+    # breakage at push time, not at release time.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Build (windows/amd64)
+        run: GOOS=windows GOARCH=amd64 go build ./...
+
+      - name: Vet (windows — includes test files)
+        run: GOOS=windows GOARCH=amd64 go vet ./...

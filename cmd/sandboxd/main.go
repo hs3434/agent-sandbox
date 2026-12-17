@@ -26,9 +26,15 @@ func main() {
 	cfgPath := flag.String("config", "sandbox.yaml", "path to sandbox.yaml")
 	httpAddr := flag.String("http", "", "serve MCP over streamable HTTP on this addr (e.g. :8011) — default stdio")
 	authFile := flag.String("auth", "", "Bearer-token file for -http (one token per line, mode 0600; empty = no auth)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	log.SetFlags(log.Ltime)
+
+	if *showVersion {
+		fmt.Printf("sandboxd %s\n", mcpserver.Version)
+		os.Exit(0)
+	}
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {

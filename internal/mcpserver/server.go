@@ -48,6 +48,12 @@ type Server struct {
 	evSeq    int64 // piggyback cursor: last delivered audit rowid (P0 single-client)
 }
 
+// Version is the daemon's release version — injected at build time via
+// -ldflags "-X github.com/hs3434/agent-sandbox/internal/mcpserver.Version={{.Tag}}"
+// (goreleaser); source builds report "dev". Surfaced in MCP serverInfo so
+// agents (and users diagnosing via the tools/list payload) see the truth.
+var Version = "dev"
+
 // New builds the server (face audit / tests may pass a Deps with nil Orch —
 // tools report "backend not wired" honestly).
 func New(opts Deps) *Server {
@@ -57,7 +63,7 @@ func New(opts Deps) *Server {
 }
 
 func (s *Server) build() {
-	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sandboxd", Version: "0.1.0"}, nil)
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sandboxd", Version: Version}, nil)
 	add := func(name, desc string) {
 		// structured contract (required/enum/types); free-form object is the
 		// fallback for tools without a declared schema

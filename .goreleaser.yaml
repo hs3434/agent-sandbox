@@ -1,0 +1,66 @@
+# goreleaser v2 — agent-sandbox release automation.
+#
+# The daemon IS the distribution channel: one sandboxd binary per target,
+# each embedding both companion-server binaries + their sha256 manifest
+# (cmd/sandboxd/assets). The before-hooks therefore REBUILD the assets
+# first — a release built without them would embed stale companions and
+# ship a stale manifest (build.sh enforces the pairing; gen rewrites the
+# hashes).
+#
+# Version surfaces wired for release builds:
+#   - internal/mcpserver.Version (MCP serverInfo payload) via -X ldflags
+#   - `sandboxd -version` prints it
+#   - windows: -H windowsgui (the schtasks window-flash fix) — per-OS only
+version: 2
+
+before:
+  hooks:
+    - go mod tidy
+    - bash cmd/sandboxd/assets/build.sh
+
+builds:
+  - id: sandboxd
+    main: ./cmd/sandboxd
+    binary: sandboxd
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/hs3434/agent-sandbox/internal/mcpserver.Version={{ .Tag }}
+      - '{{ if eq .Os "windows" }}-H=windowsgui{{ end }}'
+
+archives:
+  - id: sandboxd
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Tag }}_{{ .Os }}_{{ .Arch }}
+    files:
+      # none — the binary is self-contained (companions embedded)
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  draft: false
+  footer: >-
+    {{ .Tag }} — the daemon embeds both companion-server binaries;
+    deploy-time verification compares the remote-side sha256 against the
+    embedded manifest. Windows builds are windowsgui (no console window).
