@@ -1072,9 +1072,15 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 	id := fmt.Sprintf("sh-%d", time.Now().UnixNano())
 	s := shell.NewSession(id, name, d, func(b []byte) error { _, werr := stdin.Write(b); return werr }, stdout, teardown)
 	// unexpected death (drain exit without userland Close) → audit event →
-	// piggyback delivery (spec D-33 session death awareness)
+	// piggyback delivery (spec D-33 session death awareness), AND the
+	// teardown must still run: the ssh child died on its own, and without
+	// ecmd.Wait() it lingers as a zombie under this process forever (the
+	// Python predecessor leaked 54 over 87 days exactly this way). Close
+	// is idempotent (closed flag) and its Kill on a dead pid is a no-op,
+	// so the later explicit shell_remove path stays safe.
 	s.OnDeath(func(did string) {
 		o.auditEvent(resource.ResourceID(name), "process_event", "shell session died", did)
+		teardown()
 	})
 	o.mu.Lock()
 	if o.sessions == nil {

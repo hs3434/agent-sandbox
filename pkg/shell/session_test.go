@@ -124,3 +124,35 @@ func TestDeathHookFiresOnDrainExit(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestDeathHookTeardownCalled: the death path must invoke the teardown
+// func — without it the dead ssh child is never Wait()ed and lingers as
+// a zombie under the server process (the Python predecessor's 54-in-87d
+// leak). Idempotence: a later explicit Close must not re-run it.
+func TestDeathHookTeardownCalled(t *testing.T) {
+	pr, pw := io.Pipe()
+	teardownCalls := 0
+	hookDone := make(chan struct{})
+	teardown := func() { teardownCalls++; close(hookDone) }
+	s := NewSession("t-teardown", "env", PosixDialect{},
+		func(p []byte) error { return nil },
+		pr, teardown)
+	// the hook mirrors face.go's real one: audit + teardown() called
+	// DIRECTLY (not via s.Close — the drain death path already set the
+	// closed flag, so Close would no-op; face.go holds the closure)
+	s.OnDeath(func(id string) { teardown() })
+	pw.Close() // stream dies: drain exits, unexpected death fires hook
+	select {
+	case <-hookDone: // death hook (and its teardown) completed
+	case <-time.After(2 * time.Second):
+		t.Fatal("death hook never ran teardown")
+	}
+	if teardownCalls != 1 {
+		t.Fatalf("teardown calls = %d, want exactly 1 (death path must Wait the dead child)", teardownCalls)
+	}
+	// explicit userland Close afterwards: idempotent, no second teardown
+	s.Close()
+	if teardownCalls != 1 {
+		t.Fatalf("Close after death re-ran teardown (%d calls)", teardownCalls)
+	}
+}
