@@ -105,6 +105,8 @@ docker run -d --name sandboxd -p 8011:8011 \
 
 镜像内 daemon 以 root 跑——容器就是声明出来的信任域（与 D-17 同一裁决：compose 文件即信任决策），root 让挂载的宿主配置/私钥（0600）免于 uid 匹配问题，也无需 docker.sock 组接线。注意 **rootless docker 宿主**：userns 映射使宿主 socket 从任何容器内都不可达——这类宿主请部署裸二进制（docker 轴会诚实报 socket 不可达，ssh 轴正常）。
 
+> **宿主平台边界（诚实声明）**：daemon 本体目前支持 **Linux 宿主**（二进制/容器/systemd 均可）。**Windows 宿主暂不支持**——Windows OpenSSH 不支持 ControlMaster mux（ssh 轴连接复用被硬阻断），且发布的 Windows 二进制是 GUI 子系统（stdio 面不可用）。Windows 机器的正确用法是**作为 ssh 轴被管理目标**（伴生架构全链支持，见上表），daemon 请放 Linux 盒或 WSL2。
+
 配套：`scripts/install.sh`（二进制路——下载 Release 归档装到 PATH + sandbox.yaml 骨架 + 可选 systemd user 服务）、`scripts/bootstrap-container.sh`（容器路——上文一条命令）。
 
 ### 4. 之后发生什么（全自动）
