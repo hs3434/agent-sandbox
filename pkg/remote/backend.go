@@ -314,14 +314,13 @@ func (b *Backend) Exec(ctx context.Context, machine, cmd string, opts ...ExecOpt
 	ecmd.Stderr = &errBuf
 	start := time.Now()
 	runErr := ecmd.Run()
-	var stdoutText string
-	if windowsMode {
-		// PS emits in the OEM/console codepage; the four-level detector
-		// (BOM → UTF-8 → GBK → replace) recovers exact text where valid.
-		stdoutText = string(file.DecodeText(out.Bytes()))
-	} else {
-		stdoutText = out.String()
-	}
+	// Both platforms decode through the four-level detector (posix-enc
+	// probe, 2026-12-17): UTF-8 output — the overwhelming Linux case —
+	// passes through byte-exact (the detector sniffs, never transcodes
+	// valid UTF-8), while legacy GBK-emitting tools (Chinese-market CLIs,
+	// logs aimed at Windows clients) recover exact text instead of
+	// mojibake from a bare string() cast. Symmetry with the windows branch.
+	stdoutText := string(file.DecodeText(out.Bytes()))
 	res := ExecResult{
 		Stdout:   clipStr(stdoutText),
 		Stderr:   clipStr(errBuf.String()),

@@ -165,3 +165,37 @@ func containsStr(s, sub string) bool {
 		return false
 	})()
 }
+
+// TestExecDecodesNonUTF8Output: the posix branch runs the four-level
+// detector too (symmetry with the windows branch). A legacy GBK-emitting
+// tool must recover exact text, not mojibake from a bare string() cast —
+// while UTF-8 output stays byte-exact (the detector never transcodes
+// valid UTF-8). Loopback only: needs a real ssh round trip.
+func TestExecDecodesNonUTF8Output(t *testing.T) {
+	b := newRemote(t)
+	connect(b, t)
+	ctx := context.Background()
+
+	// GBK bytes from the remote side (iconv converts at the source —
+	// the pipe carries raw non-UTF-8 bytes, the exact legacy-tool shape).
+	r, err := b.Exec(ctx, "loopback-test",
+		`bash -c "printf '%s' '中文GBK测试' | iconv -f UTF-8 -t GBK"`,
+		ExecOptions{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if r.Stdout != "中文GBK测试" {
+		t.Fatalf("GBK output not decoded: %q", r.Stdout)
+	}
+
+	// Control: valid UTF-8 output must stay byte-exact (detector is a
+	// sniffer, not a transcoder).
+	r2, err := b.Exec(ctx, "loopback-test", `echo '中文UTF8'`,
+		ExecOptions{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if r2.Stdout != "中文UTF8\n" {
+		t.Fatalf("UTF-8 output mutated: %q", r2.Stdout)
+	}
+}
