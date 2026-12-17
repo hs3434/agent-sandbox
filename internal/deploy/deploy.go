@@ -405,6 +405,11 @@ func startCmd(osName, home, ownerID, remoteBin string) string {
 		// silently (win real-machine round, task e2994cbd).
 		task := "sbxd-server"
 		exe := strings.ReplaceAll(remoteBin, "/", "\\")
+		// The exe is a windowsgui-subsystem binary (build.sh: -H windowsgui
+		// — the schtasks window-flash fix): no console to flash, and no
+		// stdout to redirect, so /TR stays bare. Keepalive = /SC MINUTE;
+		// scheduler retries are invisible now (previously EVERY retry of a
+		// dead daemon popped a fresh console window on the user's desktop).
 		return fmt.Sprintf(
 			`schtasks /Delete /TN %s /F 2>$null; schtasks /Create /TN %s /TR "%s -owner_id %s" /SC MINUTE /F | Out-Null; schtasks /Run /TN %s | Out-Null; Write-Output started`,
 			task, task, exe, ownerID, task)

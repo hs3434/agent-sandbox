@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 
 	"github.com/hs3434/agent-sandbox/pkg/companion"
+	"golang.org/x/sys/windows"
 )
 
 func init() {
@@ -51,7 +53,10 @@ func shellFor() (string, shellKind) {
 // `-c <script>`; powershell takes `-NoProfile -NonInteractive
 // -ExecutionPolicy Bypass -Command <script>` (profile loading would run
 // user dot-sourcing inside the daemon's children; -NonInteractive keeps a
-// hung cmd from waiting on a prompt no one can answer).
+// hung cmd from waiting on a prompt no one can answer). CREATE_NO_WINDOW:
+// the daemon itself is a windowsgui binary (no console), but a fresh
+// console-hosted child would still flash one — console-joined children
+// keep the desktop clean.
 func forkAsyncChild(shell string, kind shellKind, wrapped string, stdout, stderr io.Writer) (*exec.Cmd, error) {
 	var pc *exec.Cmd
 	if kind == shellPowerShell {
@@ -59,6 +64,7 @@ func forkAsyncChild(shell string, kind shellKind, wrapped string, stdout, stderr
 	} else {
 		pc = exec.Command(shell, "-c", wrapped)
 	}
+	pc.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	if stdout != nil {
 		// capture plane (D-41): same contract as the unix twin — per-launch
 		// pipe into the disk drain, C-11 read-to-EOF semantics.

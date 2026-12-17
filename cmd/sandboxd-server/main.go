@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"runtime"
 	"strings"
 
 	"github.com/hs3434/agent-sandbox/pkg/companion"
@@ -50,14 +51,35 @@ func main() {
 	ttlSecs := flag.Int("ttl", 0, "idle-exit seconds: retire when no connections AND no running handles (0 = never)")
 	flag.Parse()
 
-	log.SetFlags(log.Ltime)
-
 	if *home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
 			fatal("home: %v", err)
 		}
 		*home = h
+	}
+
+	log.SetFlags(log.Ltime)
+	if runtime.GOOS == "windows" {
+		// windowsgui subsystem (build.sh: -H windowsgui, the schtasks
+		// window-flash fix) has no stdout/stderr — console logging would
+		// vanish, and schtasks /TR cannot redirect it either. Log to the
+		// discovery dir instead (same place the unix deploy path points
+		// its nohup at, via companion.Dir — 0700, per-owner). MUST run
+		// after the *home default resolution above: schtasks launches
+		// with CWD=System32, so an empty home would scatter the log
+		// there (or fatal on it).
+		if err := os.MkdirAll(companion.Dir(*home), 0o700); err != nil {
+			fatal("log dir: %v", err)
+		}
+		lf, err := os.OpenFile(
+			filepath.Join(companion.Dir(*home), "server.log"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			fatal("server.log: %v", err)
+		}
+		defer lf.Close()
+		log.SetOutput(lf)
 	}
 
 	// D-17 root guard: refuse before touching the filesystem
