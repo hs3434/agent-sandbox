@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Wire the per-machine session cap into the real path: `openSession` (AD-028 acquire) existed since the thin-mode commit but `OpenSession` never called it — the cap never fired — and the counter had no release anywhere, so even wired it would have been a lifetime limit, not a concurrency bound; acquire/release now bracket every session (teardown releases exactly once, double-teardown safe), and the cap tests run against `OpenSession` itself (concurrent-hold fires, post-teardown open succeeds, double teardown frees one slot) [2026-12-17]
+
 - Fix the orphaned-child zombie leak: a session ssh that dies on its own (network drop, remote restart) was never Wait()ed — OnDeath only emitted the audit event — so each dead connection generation lingers as a zombie under the server process forever; the death path now runs the session teardown (Kill is a no-op on a dead pid, Wait collects it), mirroring the Python predecessor's 54-zombies-over-87-days production leak; loopback pipeline tests probe-gate on the :39222 sshd so CI environments without it skip cleanly instead of failing [2026-12-17]
 
 - Correct the native-exe encoding boundary: byte-level retest (raw object bytes via cmd redirection) shows git for Windows stores non-ASCII argv as clean UTF-8 on every channel — PS argv, cmd /c, CreateProcessW direct, and -F file all intact; the earlier corruption matrix was an artifact of reading back through the PowerShell string pipe, which decodes git's UTF-8 stdout with the GBK console codepage; §4.0.2 rewritten around the display-layer-only boundary with the BOM caveat for -F message files [2026-12-16]
