@@ -12,6 +12,7 @@ import (
 
 	"github.com/hs3434/agent-sandbox/pkg/container"
 	"github.com/hs3434/agent-sandbox/pkg/file"
+	"github.com/hs3434/agent-sandbox/pkg/remote"
 	"github.com/hs3434/agent-sandbox/pkg/resource"
 	"github.com/hs3434/agent-sandbox/pkg/shell"
 	"github.com/hs3434/agent-sandbox/pkg/store"
@@ -1087,8 +1088,39 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 		o.sessions = map[string]*sessionRecord{}
 	}
 	o.sessions[id] = &sessionRecord{s: s, purpose: purpose, created: time.Now()}
+	info := &SessionInfo{ID: id, Env: name, Dialect: d.Name(), Purpose: purpose, State: "ready"}
+	// Session-cap notice (AD-028 revised: notice-soft, never hard-refuse) —
+	// counted HERE, not in the backends: o.sessions is the one authoritative
+	// lifecycle registry (covers ssh AND docker paths), and release piggybacks
+	// on the existing teardown/death hooks. The cap is a visibility guard
+	// against process-tree accumulation (Windows conhost cleanup bug) and
+	// agent amnesia — it informs the agent, who decides (spec v3.5: 心智归
+	// Agent); refusal would contradict the piggyback awareness stack (v3.17).
+	live := 0
+	for _, rec := range o.sessions {
+		if rec.s.Health() != "terminated" {
+			live++
+		}
+	}
+	if live >= remote.DefaultSessionCap {
+		info.Notice = fmt.Sprintf(
+			"session cap: %d live sessions on %q (guard threshold %d — remote process accumulation risk). Existing: %s. Reuse one via shell_exec(shell_id=…), or shell_remove the idle ones.",
+			live, name, remote.DefaultSessionCap, o.sessionIDListLocked())
+		o.auditEvent(resource.ResourceID(name), "process_event",
+			"session cap threshold reached", fmt.Sprintf("%d live sessions", live))
+	}
 	o.mu.Unlock()
-	return &SessionInfo{ID: id, Env: name, Dialect: d.Name(), Purpose: purpose, State: "ready"}, nil
+	return info, nil
+}
+
+// sessionIDListLocked lists registered session IDs (caller holds o.mu).
+func (o *Orchestrator) sessionIDListLocked() string {
+	ids := make([]string, 0, len(o.sessions))
+	for id := range o.sessions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ", ")
 }
 
 // SessionInfo is the shell_new / shell_list payload row.
@@ -1099,6 +1131,7 @@ type SessionInfo struct {
 	Purpose string `json:"purpose,omitempty"`
 	State   string `json:"state"`
 	Created string `json:"created"`
+	Notice  string `json:"notice,omitempty"` // soft-cap warning etc. (AD-028 revised: inform, don't refuse)
 }
 
 // ShellExecInSession runs one blocking command inside a registered session.

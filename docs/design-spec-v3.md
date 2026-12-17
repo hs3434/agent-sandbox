@@ -662,8 +662,12 @@ server 侧拖坏）的症状：check 通过但**新 channel 打开挂死**——
 - **console 状态隔离是 ssh 协议原生的**：每 session channel 独立 conhost/PTY 实例，
   一个 PowerShell 会话改 OutputEncoding/chcp 不污染其他 channel——多路复用 socket
   只传字节不带 console 状态
-- **per-machine 并发会话上限（默认 4）**：防 Windows OpenSSH conhost 清理 bug 的
-  进程树堆积（server 侧病了症状像"socket 污染"——新会话全挂），也防 Agent 失忆开满屏
+- **per-machine 并发会话软上限（默认 4，通知式）**：防 Windows OpenSSH conhost 清理 bug 的
+  进程树堆积（server 侧病了症状像"socket 污染"——新会话全挂），也防 Agent 失忆开满屏；
+  **到达阈值不拒绝**（拒绝与感知栈 v3.17 相悖——护栏是让 Agent 看见，不是替 Agent 决定，
+  v3.5 心智归 Agent），shell_new 正常返回但 SessionInfo.notice 附带警告（live 数/阈值/
+  既有会话 ID/reuse 或 remove 指引）+ audit 事件经 piggyback 送达；计数在 orchestrator
+  层（o.sessions 是唯一权威注册表，覆盖 ssh+docker 两轴），terminated 会话不计入
 - **每操作硬超时**：channel 打开挂死不拖死工具调用
 
 **边界（诚实条款）**：这是连接层自愈，不是断线五层——无主动心跳（L1）、无会话
@@ -1410,10 +1414,22 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
     挂死即 -O exit 强拆 + socket 清理 + 全新重建；重建仍失败标 disconnected
   - 会话并发无上限: 拒绝 — Windows OpenSSH conhost 清理 bug 会进程树堆积
     （症状像"socket 污染"：新会话全挂），上限（默认 4）是便宜的护栏
+  - **硬拒绝超限（422 式报错）: 2026-12-17 修订时拒绝** — 拒绝与感知栈相悖：
+    护栏的正确形态是让 Agent 看见事实自己决定（v3.5 心智归 Agent），不是替
+    Agent 决定；且 shell_new 硬失败会让"多开会话跑并行任务"这个完全合理的
+    工作流直接不可用
 - 决策: §10.0.1 新小节——ControlMaster 三件套（复用/探活/显式重连）+ 往返探测
   加固 + 会话卫生（PowerShell -File - 无 PTY 模式、console 状态隔离是 ssh 协议
   原生、并发上限、硬超时）；边界诚实条款：这是连接层自愈非断线五层（无 L1 心跳/
   L4 解耦，重连惰性），五层仍等伴生
+- **修订（2026-12-17）**: 上限从硬拒绝改为通知式（notice-soft）——计数上移
+  orchestrator 层（o.sessions 权威注册表，覆盖 ssh+docker；backend 层计数机械
+  删除——考古发现 acquire 从未接线且无释放路径，等 wiring 修复时发现其语义
+  已随通知式修订整体上移），到达阈值 shell_new 正常返回 + SessionInfo.notice
+  警告 + audit 事件 piggyback 送达；terminated 不计入；废弃 errSessionCap。
+  背景：原 acquire/release 实现存在双重缺陷（从未接线进 OpenSession 生产路径、
+  计数器无任何释放点），wiring 修复当天用户决策改通知式——硬护栏从未真实生效
+  过，正好以正确形态落地
 - 影响: §10.0 分级表补"连接自愈 ✅"行；P0-m3b 实现清单 +1（三件套+探测+
   上限）；Python 版对照——三件套直接抄，探活升级，其余（-O check 单一探活）
   为已知缺陷不继承

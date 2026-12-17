@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"github.com/hs3434/agent-sandbox/pkg/shell"
+	"io"
 	"context"
 	"fmt"
 	"os"
@@ -27,6 +29,16 @@ type fakeBackend struct {
 
 func newFake() *fakeBackend {
 	return &fakeBackend{containers: map[string]bool{}}
+}
+
+// OpenSession (string form): lets the shell_new route reach the fake, so the
+// session-cap notice path is unit-testable without a loopback sshd.
+func (f *fakeBackend) OpenSession(_ context.Context, _ string, _ string) (io.WriteCloser, io.Reader, func(), error) {
+	pr, pw := io.Pipe()
+	teardown := func() {
+		_ = pw.Close()
+	}
+	return pw, pr, teardown, nil
 }
 
 func (f *fakeBackend) Create(_ context.Context, name string, _ resource.ExecEnvSpec) (*resource.Meta, error) {
@@ -475,5 +487,142 @@ func TestDurableFlagContract(t *testing.T) {
 		if got := h.orch.PathDurable(c.machine, c.path); got != c.want {
 			t.Errorf("PathDurable(%q, %q) = %v, want %v (%s)", c.machine, c.path, got, c.want, c.note)
 		}
+	}
+}
+
+// ---- session-cap notice (AD-028 revised: notice-soft, never hard-refuse) ----
+
+// newSessionHarness wires an orchestrator whose "m1" machine routes to a fake
+// OpenSession backend, so shell_new works without docker or sshd.
+func newSessionHarness(t *testing.T) (*Orchestrator, *audit.Bus) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sink, err := audit.OpenSQLite(filepath.Join(dir, "audit.db"))
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	t.Cleanup(func() { sink.Close() })
+	bus := audit.NewBus(sink)
+	orch, err := New(Deps{
+		Store:    st,
+		Audit:    bus,
+		Backend:  fakeAdapter{newFake()},
+		WorkHome: filepath.Join(dir, "work_home"),
+		Tenant:   "local",
+		Backends: map[string]any{"m1": newFake()},
+	})
+	if err != nil {
+		t.Fatalf("orchestrator: %v", err)
+	}
+	return orch, bus
+}
+
+func TestSessionCapNoticeFiresAtThreshold(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	// 3 opens: below the cap, no notice.
+	for i := 0; i < 3; i++ {
+		info, err := orch.ShellNew(context.Background(), "m1", "")
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if info.Notice != "" {
+			t.Fatalf("notice fired below cap (open %d): %q", i, info.Notice)
+		}
+	}
+	// 4th open: must SUCCEED and carry the cap notice (inform, don't refuse).
+	info, err := orch.ShellNew(context.Background(), "m1", "")
+	if err != nil {
+		t.Fatalf("4th open must not be refused: %v", err)
+	}
+	if info.Notice == "" {
+		t.Fatal("4th concurrent session missing cap notice")
+	}
+	// 5th: still succeeds, still notices.
+	info, err = orch.ShellNew(context.Background(), "m1", "")
+	if err != nil {
+		t.Fatalf("5th open must not be refused: %v", err)
+	}
+	if info.Notice == "" {
+		t.Fatal("5th concurrent session missing cap notice")
+	}
+}
+
+func TestSessionCapNoticeClearsAfterRemove(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	ids := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		info, err := orch.ShellNew(context.Background(), "m1", "")
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		ids = append(ids, info.ID)
+	}
+	// Remove two: live count drops under the cap, next open is silent.
+	// (Remove deletes from the registry: 4 - 2 + 1 new = 3 live.)
+	for i := 0; i < 2; i++ {
+		if !orch.ShellRemove(ids[i]) {
+			t.Fatal("shell_remove failed")
+		}
+	}
+	info, err := orch.ShellNew(context.Background(), "m1", "")
+	if err != nil {
+		t.Fatalf("open after remove: %v", err)
+	}
+	if info.Notice != "" {
+		t.Fatalf("notice should clear after remove, got %q", info.Notice)
+	}
+}
+
+func TestSessionCapNoticeClearsOnDeath(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	for i := 0; i < 4; i++ {
+		if _, err := orch.ShellNew(context.Background(), "m1", ""); err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+	}
+	// Kill one session by closing its read pipe (unexpected-death path):
+	// drain exits, OnDeath runs teardown, Health → terminated, count drops.
+	o := orch
+	o.mu.Lock()
+	victims := make([]*shell.Session, 0, 2)
+	for _, rec := range o.sessions {
+		victims = append(victims, rec.s)
+		if len(victims) == 2 {
+			break
+		}
+	}
+	o.mu.Unlock()
+	if len(victims) != 2 {
+		t.Fatal("expected 2 registered sessions")
+	}
+	// Terminate two sessions (Close → teardown → drain EOF → terminated):
+	// terminated sessions stay registered but must be EXCLUDED from the
+	// live count. 2 live + 1 new = 3 < cap → next open is silent.
+	for _, v := range victims {
+		v.Close()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if victims[0].Health() == "terminated" && victims[1].Health() == "terminated" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for i, v := range victims {
+		if v.Health() != "terminated" {
+			t.Fatalf("victim %d never terminated", i)
+		}
+	}
+	info, err := orch.ShellNew(context.Background(), "m1", "")
+	if err != nil {
+		t.Fatalf("open after death: %v", err)
+	}
+	if info.Notice != "" {
+		t.Fatalf("terminated session must not count toward cap, got %q", info.Notice)
 	}
 }
