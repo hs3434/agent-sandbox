@@ -77,11 +77,22 @@ else
     say "token written: tokens.txt — client header: Authorization: Bearer <token>"
 fi
 
-# --- host port: skip a busy 8011 (common first-run failure) ---
+# --- host port + socket source ---
+# Rootless docker: the mountable socket is the PER-USER one — the rootlesskit
+# compat path /var/run/docker.sock crosses the userns boundary (shows
+# nobody:65534 inside any container) and must NOT be mounted. The per-user
+# socket + a root container userns-map to each other and connect (the
+# python predecessor's production wiring). SOCKET_SRC defaults to the
+# rootful path when no per-user socket exists.
+if [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" ]; then
+    sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
+else
+    sock="/var/run/docker.sock"
+fi
 if ! grep -q SBX_PORT .env 2>/dev/null; then
     if nc -z 127.0.0.1 8011 2>/dev/null; then port=8012; else port=8011; fi
-    printf 'SBX_PORT=%s\n' "$port" > .env
-    say "SBX_PORT=${port}"
+    printf 'SBX_PORT=%s\nSOCKET_SRC=%s\n' "$port" "$sock" > .env
+    say "SBX_PORT=${port}  SOCKET_SRC=${sock}"
 fi
 
 # --- up ---

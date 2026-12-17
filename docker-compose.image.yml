@@ -10,10 +10,13 @@
 # is a declared trust domain (the operator's compose file IS the decision,
 # same philosophy as D-17 for ssh targets). Root sidesteps bind-mount
 # identity (host-owned config/keys stay readable) and needs no docker.sock
-# group wiring. Note: on rootless-docker hosts the userns mapping makes
-# the host socket unreachable from inside ANY container — those hosts
-# should deploy the bare binary instead (the docker axis dies with the
-# daemon honestly reporting the unreachable socket; the ssh axis works).
+# group wiring.
+# Rootless-docker hosts: mount the PER-USER socket (/run/user/<uid>/
+# docker.sock) instead of /var/run/docker.sock — the container-root
+# userns-maps back to the socket owner and connects (this is exactly the
+# python predecessor's production wiring, verified). The rootlesskit
+# compat symlink at /var/run/docker.sock crosses the mapping boundary and
+# shows nobody:65534 — do NOT mount that one.
 #
 # Files expected next to this compose file:
 #   sandbox.yaml   — daemon config; MUST set docker.containerized=true and
@@ -39,8 +42,14 @@ services:
       # work_home: the daemon's state/audit/capture dir. The HOST path of
       # this bind must equal docker.work_home_host in sandbox.yaml (§13.1)
       - ./work:/var/lib/sandboxd/work
-      # THE gate: host docker daemon access (docker-out-of-docker)
-      - /var/run/docker.sock:/var/run/docker.sock
+      # THE gate: host docker daemon access (docker-out-of-docker).
+      # Rootful hosts: /var/run/docker.sock. ROOTLESS hosts (userns):
+      # mount the per-user socket instead — /run/user/<uid>/docker.sock
+      # (bootstrap detects and writes SOCKET_SRC into .env; the container
+      # must stay root, which userns-maps back to the socket's owner —
+      # verified working: the python-predecessor container runs exactly
+      # this wiring in production).
+      - "${SOCKET_SRC:-/var/run/docker.sock}:/var/run/docker.sock"
     command:
       - -config
       - /etc/sandboxd/sandbox.yaml
