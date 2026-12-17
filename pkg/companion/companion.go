@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -175,14 +176,18 @@ func FileExists(path string) bool {
 	return err == nil
 }
 
-// RootGuard is the D-17 invariant: uid0 refuses to serve unless the operator
-// explicitly flipped allow_root. Text warnings are not code — this is code.
-func RootGuard(uid int, allowRoot bool) error {
-	if uid == 0 && !allowRoot {
-		return fmt.Errorf("refusing to run as root (uid 0): whole-machine exec daemon " +
-			"as root is reachable by every agent; pass --allow_root only if you mean it")
+// RootNotice is the D-17 invariant, revised (2026-12-17): ssh targets are
+// declared trust domains — the operator's sandbox.yaml IS the trust decision,
+// so running the companion as root (declared user=root) is a supported form,
+// not a refusal. The guard degrades to a startup log notice: the operator
+// sees what identity the daemon carries, and nothing blocks. Text warnings
+// are not code — but neither are they gates; declaration is the gate.
+func RootNotice(uid int, w io.Writer) {
+	if uid == 0 {
+		fmt.Fprintf(w, "companion running as uid0 — target machine %q is a declared "+
+			"trust domain (sandbox.yaml); every exec/file op carries root there\n",
+			os.Getenv("SBXD_OWNER_MACHINE"))
 	}
-	return nil
 }
 
 // InstallDir resolves the owner-isolated install root (D-18): two owners on

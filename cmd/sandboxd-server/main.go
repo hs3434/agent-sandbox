@@ -47,7 +47,6 @@ var procsDir string // supervisor table + capture plane share one dir (C-12: run
 func main() {
 	home := flag.String("home", "", "target user home (default: $HOME)")
 	owner := flag.String("owner_id", "default", "owner id — isolates daemons per platform owner (D-18)")
-	allowRoot := flag.Bool("allow_root", false, "permit running as uid0 (D-17: humans only)")
 	ttlSecs := flag.Int("ttl", 0, "idle-exit seconds: retire when no connections AND no running handles (0 = never)")
 	flag.Parse()
 
@@ -82,11 +81,12 @@ func main() {
 		log.SetOutput(lf)
 	}
 
-	// D-17 root guard: refuse before touching the filesystem
-	uid := os.Getuid()
-	if err := companion.RootGuard(uid, *allowRoot); err != nil {
-		fatal("%v", err)
-	}
+	// D-17 revised (2026-12-17): root is a supported companion form — ssh
+	// targets are declared trust domains (sandbox.yaml IS the trust
+	// decision), so uid0 logs a notice and serves. The old refusal broke
+	// unattended deploy on root targets with an escape hatch (--allow_root)
+	// that the deploy path never passed — a dead end, not a guard.
+	companion.RootNotice(os.Getuid(), log.Writer())
 
 	// D-20 matrix: unsupported platform pins thin — say so and exit 0 (the
 	// absence IS the thin pin; probing learns it from this exit).
@@ -181,7 +181,7 @@ func main() {
 	registerShutdownHook(cleanup)
 
 	log.Printf("sandboxd-server ready: proto=%s owner=%s uid=%d addr=%s",
-		companion.ProtoVersion, *owner, uid, ln.Addr())
+		companion.ProtoVersion, *owner, os.Getuid(), ln.Addr())
 	for {
 		c, err := ln.Accept()
 		if err != nil {

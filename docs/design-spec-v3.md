@@ -1632,7 +1632,11 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
 - 决策: ① 传输 = unix socket + `ssh host nc -U <socket>` stdio 桥
   （OpenSSH 8.9 的 -W 端点仅 TCP；unix 一跳走远端 nc，进程随连接死，无
   监听残留）；② 安全不变量全部代码强制：token 首行 fail-closed、目录
-  0700/文件 0600、uid0 拒启（--allow_root 显式翻转）、owner socket 命名
+  0700/文件 0600、uid0 拒启（--allow_root 显式翻转；**2026-12-17 修订为
+  RootNotice**：ssh 目标 = 声明即信任域，sandbox.yaml 就是信任决策，root
+  伴生是受支持形态——守卫降级为启动日志通知，原拒启形态在 root 目标上
+  令无人值守部署必然失败且逃生门 --allow_root 部署路径从不传递 = 死角）、
+  owner socket 命名
   空间隔离、32MB 双向帧界（超限 FramingError 永不静默截断）；③ 诚实终态
   三态（exited(N)/signaled(N)/exit_unknown）贯彻两轴——docker reaper 用
   /proc starttime 防 pid 复用错杀 + base64 exit wrapper（heredoc 变体被

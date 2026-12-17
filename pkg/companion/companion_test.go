@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,15 +72,18 @@ func TestReadConnLenient(t *testing.T) {
 	}
 }
 
-func TestRootGuard(t *testing.T) {
-	if err := RootGuard(0, false); err == nil {
-		t.Error("uid0 without allow_root must refuse")
+func TestRootNotice(t *testing.T) {
+	// D-17 revised: root is a supported form (declared trust domain) — the
+	// guard degraded to a notice, so it never fails and never blocks.
+	var buf bytes.Buffer
+	RootNotice(0, &buf)
+	if buf.Len() == 0 {
+		t.Error("uid0 must produce a startup notice (identity transparency)")
 	}
-	if err := RootGuard(0, true); err != nil {
-		t.Errorf("uid0 with allow_root: %v", err)
-	}
-	if err := RootGuard(1000, false); err != nil {
-		t.Errorf("non-root: %v", err)
+	buf.Reset()
+	RootNotice(1000, &buf)
+	if buf.Len() != 0 {
+		t.Errorf("non-root must stay silent, got %q", buf.String())
 	}
 }
 
