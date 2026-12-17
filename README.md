@@ -45,6 +45,61 @@ pkg/policy/          # 策略资源：命令规则 + 默认放行决策（P1 扩
 docs/design-spec-v3.md  # 参考架构（P0 施工基线，§14 开源核心/平台层边界）
 ```
 
+## 部署
+
+### 1. 下载
+
+从 [Releases](https://github.com/hs3434/agent-sandbox/releases) 取对应平台的归档（`sandboxd` 单文件，内嵌双平台伴生服务器 + sha256 manifest，无外部依赖），解压后放到 PATH：
+
+```bash
+tar xzf agent-sandbox_v0.2.0_linux_amd64.tar.gz && sudo mv sandboxd /usr/local/bin/
+sandboxd -version   # → sandboxd v0.2.0
+```
+
+Windows 同理（zip，GUI 子系统二进制，无控制台窗口）。
+
+### 2. 声明 `sandbox.yaml`
+
+daemon 的全部世界来自这份声明（配置零工具面——机器是资产地址，不是运行时状态）：
+
+```yaml
+storage:
+  work_home: /srv/sandboxd            # 必填：状态/审计/工作目录的根
+
+machines:                              # 可选：ssh 轴机器（docker 轴无需声明）
+  win-build:
+    host: 192.168.90.253
+    port: 22
+    user: hs3434
+    key: /home/me/.ssh/win_rsa         # 私钥路径（本机文件）
+    os_type: windows                   # linux | windows
+  # companion_auto_deploy: false      # 可选：显式退出无人值守伴生部署
+```
+
+### 3. 启动
+
+```bash
+sandboxd -config sandbox.yaml                 # stdio MCP（接 Claude Desktop / OpenCode 等）
+sandboxd -config sandbox.yaml -http :8011     # streamable HTTP MCP
+sandboxd -config sandbox.yaml -http :8011 \
+  -auth tokens.txt                            # Bearer 令牌文件（一行一个，0600）
+```
+
+### 4. 之后发生什么（全自动）
+
+| 阶段 | 行为 |
+|---|---|
+| 启动 | docker 轴对账（收编幸存容器）；ssh 机器声明式注册 |
+| 伴生部署 | 每台 `os_type` 机器自动上传内嵌的伴生服务器（SFTP tmp+rename + sha256 校验）、windows 经 schtasks 会话脱离启动（GUI 二进制无窗口）、linux nohup —— **这一步就是伴生架构的落地，无需人工登录远端** |
+| 模型翻转 | 探测伴生 `ping` 成功 → 该机器从瘦模式（blocking-only）翻转为完整模式（async exec / 协议化文件操作 / 断线感知）；失败 → 保持瘦模式诚实拒绝，status 可见 `companion: absent/down/stale/active` |
+| keepalive | windows: schtasks 每分钟重试（守护进程死了自动拉起）；proto 版本不符 → `stale` 状态触发换新 |
+
+要求：本机装 docker（docker 轴）；远端机器只需 ssh 可达 + 目标用户可写 `$HOME`（伴生装在 `~/.sandboxd-server/`）。Windows 远端需要 PowerShell 5.1+ 与 OpenSSH Server。
+
+### 客户端接入
+
+任何 MCP 客户端把 sandboxd 的 stdio/HTTP 端点配为一个 MCP server 即可——19 工具面（container/shell/file/sense/memory）在首次 `tools/list` 暴露，`status` 工具是部署体检的第一站（机器、伴生状态、句柄账本一屏看穿）。
+
 ## Roadmap
 
 - **P0 ✅**：资源模型 + 19 工具 MCP 面（container/shell/file/sense/memory 5 族，含 async_list/read/kill 句柄账本）+ docker×linux + ssh×linux/windows（瘦模式）+ 持久会话 + 对账自愈 + 句柄账本闭环
