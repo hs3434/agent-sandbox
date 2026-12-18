@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -740,8 +741,26 @@ func (b *Backend) SetHandleDeadHook(fn func(handleID string, terminal string)) {
 
 // execSimple runs a short command and returns trimmed stdout (internal probe
 // path; not the contract surface).
+// containerAbsPath resolves a workdir-relative path into its absolute
+// container-namespace path (/workspace/...). Absolute paths pass through
+// cleaned. Resolution never consults the daemon filesystem — the exec
+// track is the only engine and must not depend on the exec's inherited cwd.
+func containerAbsPath(p string) string {
+	p = filepath.ToSlash(p)
+	if !strings.HasPrefix(p, "/") {
+		p = WorkdirInContainer + "/" + p
+	}
+	return path.Clean(p)
+}
+
+// execSimple runs a short command and returns trimmed stdout (internal probe
+// path; not the contract surface).
 func (b *Backend) execSimple(ctx context.Context, name, cmd string) (string, error) {
-	execCfg := container.ExecOptions{Cmd: []string{"/bin/sh", "-c", cmd}, AttachStdout: true}
+	execCfg := container.ExecOptions{
+		Cmd:          []string{"/bin/sh", "-c", cmd},
+		AttachStdout: true,
+		WorkingDir:   WorkdirInContainer,
+	}
 	attach, err := b.cli.ContainerExecCreate(ctx, name, execCfg)
 	if err != nil {
 		return "", err
@@ -818,6 +837,7 @@ var ErrContainerStopped = fmt.Errorf("container_stopped: file operations need a 
 // readFileViaExec reads any container-namespace path through exec (D-10).
 // base64 is the binary-safe bridge; output decodes then normalizes.
 func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (string, error) {
+	path = containerAbsPath(path)
 	cmd := fmt.Sprintf("test -f %s || echo __NOFILE__; base64 %s 2>/dev/null | tr -d '\n'", shellQuote(path), shellQuote(path))
 	out, err := b.execSimple(ctx, name, cmd)
 	if err != nil {
@@ -844,6 +864,7 @@ func (b *Backend) writeFileViaExec(ctx context.Context, name, path, content stri
 	if len(content) > file.MaxFileBytes {
 		return fmt.Errorf("content exceeds the %d MB file cap (D-07)", file.MaxFileBytes/(1024*1024))
 	}
+	path = containerAbsPath(path)
 	b64 := base64.StdEncoding.EncodeToString(file.Normalize(content))
 	dir := filepath.ToSlash(filepath.Dir(path))
 	tmp := path + ".tmp-write"
@@ -865,10 +886,10 @@ func (b *Backend) searchViaExec(ctx context.Context, name, root, pattern, fileGl
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	if root == "" || root == "." {
-		root = WorkdirInContainer
+	if root == "" {
+		root = "."
 	}
-	root = filepath.ToSlash(root)
+	root = containerAbsPath(root)
 	skip := ".git node_modules __pycache__ .venv venv target dist build"
 	prune := skipPruneClause(skip)
 	if filesMode {

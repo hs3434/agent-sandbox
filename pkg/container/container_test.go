@@ -157,6 +157,11 @@ func TestFileOperations(t *testing.T) {
 	if got != "line1\nline2\n" {
 		t.Fatalf("CRLF not normalized: %q", got)
 	}
+	// same file through its absolute container path (relative resolution
+	// must not depend on the exec's inherited cwd)
+	if gotAbs, err := b.ReadFile(ctx, meta.ID, "/workspace/note.txt"); err != nil || gotAbs != got {
+		t.Fatalf("abs read: %q err=%v", gotAbs, err)
+	}
 }
 
 // TestFileSearchExec exercises the exec-based docker-axis search: portable
