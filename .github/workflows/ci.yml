@@ -22,7 +22,19 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test ./... -timeout 10m
+        run: |
+          set +e
+          go test ./... -timeout 10m 2>&1 | tee /tmp/test.log
+          rc=${PIPESTATUS[0]}
+          if [ $rc -ne 0 ]; then
+            {
+              echo '## Test failures'
+              echo '```'
+              grep -nE -- '--- FAIL|^FAIL|panic:|Error Trace|Error:|expected|got ' /tmp/test.log | head -80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
 
   windows-build:
     # Build-only gate: windows is a release target (goreleaser matrix) and
