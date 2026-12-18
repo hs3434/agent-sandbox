@@ -39,6 +39,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # goreleaser dockers.use=buildx needs an explicit builder; the
+      # arm64 build needs QEMU (the runner is amd64-only)
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
