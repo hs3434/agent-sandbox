@@ -233,7 +233,13 @@ func (b *Backend) NetworkInfo(ctx context.Context, id resource.ResourceID) (NetA
 }
 
 // ListNames exposes daemon container names for reconcile (registry × daemon
-// comparison, spec §3.1). Sandbox-managed containers carry the sandboxd label.
+// comparison, spec §3.1). This is the FULL daemon list, unfiltered: no
+// ownership label exists and none is needed — the registry is the sole
+// ownership record (AD-030, write-ahead intent rows), so containers
+// without a row are reported Unmanaged (never claimed, never deleted).
+// Consequence: two daemons over one docker host never fight — each ledger
+// is a sovereign domain; the other's containers (and the host's unrelated
+// mysql/xray/...) all land in the Unmanaged report as noise, not hazard.
 func (b *Backend) ListNames(ctx context.Context) ([]string, error) {
 	list, err := b.cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
