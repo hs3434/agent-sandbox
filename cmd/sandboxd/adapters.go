@@ -198,8 +198,19 @@ func (m *remoteMachine) ExecAsync(ctx context.Context, id resource.ResourceID, c
 	if err != nil {
 		return nil, fmt.Errorf("companion exec_async: %w", err)
 	}
+	// Ghost-handle guard (2026-12-18 lesson): a malformed reply (missing
+	// handle_id, pgid 0) used to sail through into the write-ahead ledger
+	// as an unaddressable row — id "", pgid 0, "running" forever. The
+	// companion side rolls its reserved row back on fork failure, so a
+	// reply without a usable identity means the reply is broken: refuse
+	// here and the ledger stays honest. (Retry is safe: request_id
+	// idempotency dedups a companion-side fork that DID succeed — the
+	// next call re-adopts its handle instead of forking twice, D-19.)
 	hid, _ := res["handle_id"].(string)
 	pgidF, _ := res["pgid"].(float64)
+	if hid == "" || int(pgidF) <= 0 {
+		return nil, fmt.Errorf("companion exec_async: malformed reply (handle_id=%q pgid=%v) — ledger not polluted; retry adopts the real handle", hid, pgidF)
+	}
 	return &container.Handle{
 		ID: hid, EnvID: id, ExecID: hid,
 		PGID:  int(pgidF),

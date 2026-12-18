@@ -426,7 +426,18 @@ func (c *CompanionClient) callViaPump(ctx context.Context, method string, params
 }
 
 // interpret decodes one correlated response (shared by both read paths).
+// Correlation is verified, not assumed (ghost-handle lesson, 2026-12-18):
+// a reply whose envelope carries neither result nor error — or whose id
+// answers a different request — used to fall through as (nil, nil), and
+// the ExecAsync caller wrote a ledger row keyed on the empty string: a
+// handle that could never be read or killed, stuck "running" forever.
+// Shapeless or mismatched replies are now typed protocol violations; the
+// caller's own guard (adapters.ExecAsync) keeps the ledger clean.
 func (c *CompanionClient) interpret(msg *protocol.Message, wantID string) (map[string]any, error) {
+	if wantID != "" && msg.ID != "" && msg.ID != wantID {
+		return nil, &ProtoError{Code: "reply_mismatch",
+			Message: fmt.Sprintf("reply id %q does not answer request %q", msg.ID, wantID)}
+	}
 	if raw := msg.Raw; raw != nil {
 		var envelope struct {
 			Result map[string]any       `json:"result"`
@@ -441,7 +452,14 @@ func (c *CompanionClient) interpret(msg *protocol.Message, wantID string) (map[s
 			}
 		}
 	}
-	return msg.Params, nil
+	return nil, &ProtoError{Code: "bad_reply",
+		Message: "response carries neither result nor error (protocol violation)"}
+}
+
+// interpretForTest exposes interpret to package-internal tests (nil
+// receiver-safe: interpret touches no client state).
+func (c *CompanionClient) interpretForTest(msg *protocol.Message, wantID string) (map[string]any, error) {
+	return c.interpret(msg, wantID)
 }
 
 // drop tears the channel down and records the L2 flip.

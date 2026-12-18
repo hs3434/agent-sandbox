@@ -101,6 +101,19 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 		if err != nil {
 			return nil, err
 		}
+		// Final ledger guard (ghost-handle lesson): the write-ahead row IS
+		// the platform's ability to address this process — an empty id or
+		// pgid would be a row nobody can read or kill. Backends now reject
+		// malformed spawns upstream; this is the belt under the suspenders.
+		// (Locals first: a nil h must not be dereferenced in the error path.)
+		var hid string
+		var pgid int
+		if h != nil {
+			hid, pgid = h.ID, h.PGID
+		}
+		if h == nil || hid == "" || pgid <= 0 {
+			return nil, fmt.Errorf("backend returned an unusable handle (id=%q pgid=%d) — refusing to ledger it", hid, pgid)
+		}
 		// ledger = the platform's record of what we manage (AD-030): a
 		// running async process is ours the moment it exists. Write-ahead —
 		// if we crash here, the ledger row (created) is the recovery seed.
