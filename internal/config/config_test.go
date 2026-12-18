@@ -94,3 +94,13 @@ func TestValidateBareMetal(t *testing.T) {
 		t.Fatal("missing work_home must fail")
 	}
 }
+
+// TestValidateAuditRetentionNegative: a negative audit window prunes the
+// future — rejected at startup, mirroring the capture retention rule.
+func TestValidateAuditRetentionNegative(t *testing.T) {
+	c := &Config{Storage: Storage{WorkHome: "/srv/work_home"}}
+	c.Limits.AuditRetentionDays = -1
+	if err := c.Validate(); err == nil {
+		t.Fatal("negative audit_retention_days must be rejected")
+	}
+}

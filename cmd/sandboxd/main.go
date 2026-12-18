@@ -157,6 +157,7 @@ func main() {
 		Tenant:                "default",
 		ExecTimeout:           cfg.ResolveExecTimeout(),
 		CaptureRetentionHours: cfg.ResolveCaptureRetention(),
+		AuditRetentionDays:    cfg.Limits.AuditRetentionDays,
 		EnsureDeployed: func(ctx context.Context, machine, trigger string) error {
 			rm, ok := namedBackends[machine]
 			if !ok || rm == nil {

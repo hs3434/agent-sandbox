@@ -47,6 +47,11 @@ type Deps struct {
 	// 472d263d, D-38). 0 = 24h default; negative already rejected at
 	// config.Validate.
 	CaptureRetentionHours int
+	// AuditRetentionDays bounds the audit ledger (2026-12-18). 0 = keep
+	// forever (the default — deletion of the accountability record is an
+	// explicit operator declaration, never automatic); negative already
+	// rejected at config.Validate.
+	AuditRetentionDays int
 	// EnsureDeployed is the unattended-deploy hook (task e2994cbd, D-42):
 	// called before async exec on a machine whose companion is absent or
 	// stale. Nil = no deployer wired (all machines opted out) — the lazy
@@ -74,6 +79,7 @@ type Orchestrator struct {
 	imageLister    func() ([]string, error)                                 // docker image enumeration (nil = unsupported)
 	pullCache      map[string]time.Time                                     // async_list pull-truth TTL (burst calls don't multiply probes)
 	captureHours   int                                                      // docker-axis capture sweep window (D-38, 0 = 24h)
+	auditDays      int                                                      // audit ledger prune window (0 = keep forever — the default)
 	ensureDeploy   func(ctx context.Context, machine, trigger string) error // unattended deploy hook (e2994cbd D-42; nil = none)
 }
 
@@ -107,6 +113,7 @@ func New(deps Deps) (*Orchestrator, error) {
 		execTimeout:   timeout,
 		imageLister:   deps.ImageLister,
 		captureHours:  deps.CaptureRetentionHours,
+		auditDays:     deps.AuditRetentionDays,
 		ensureDeploy:  deps.EnsureDeployed,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
@@ -114,7 +121,47 @@ func New(deps Deps) (*Orchestrator, error) {
 	}
 	o.reconcileHandles(deps.Backend)
 	o.startCaptureSweep()
+	o.startAuditPrune()
 	return o, nil
+}
+
+// startAuditPrune launches the audit-ledger prune (2026-12-18): boot +
+// every 30min (same cadence as the capture sweep — one housekeeping
+// heartbeat), events older than auditDays are deleted. Default-off:
+// auditDays <= 0 means keep forever, and the loop still runs but prunes
+// nothing — one code path, no special-casing at boot.
+func (o *Orchestrator) startAuditPrune() {
+	go func() {
+		t := time.NewTicker(30 * time.Minute)
+		defer t.Stop()
+		for {
+			o.auditPrunePass()
+			select {
+			case <-o.sessCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+func (o *Orchestrator) auditPrunePass() {
+	if o.auditDays <= 0 {
+		return // keep forever is the default — deletion is opt-in only
+	}
+	sink, ok := o.audit.Sink().(*audit.SQLiteSink)
+	if !ok {
+		return // non-sqlite sink: no prune contract
+	}
+	n, err := sink.Prune(o.auditDays)
+	if err != nil {
+		o.auditEvent(resource.ResourceID("audit-prune"), "", "audit_prune_error", err.Error())
+		return
+	}
+	if n > 0 {
+		o.auditEvent(resource.ResourceID("audit-prune"), "", "audit_prune",
+			fmt.Sprintf("deleted=%d window=%dd", n, o.auditDays))
+	}
 }
 
 // startCaptureSweep launches the docker-axis capture sweep (task 472d263d,

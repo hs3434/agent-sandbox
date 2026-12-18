@@ -60,6 +60,12 @@ type Bus struct {
 
 func NewBus(sink Sink) *Bus { return &Bus{sink: sink} }
 
+// Sink exposes the underlying sink for maintenance contracts that are
+// sink-specific (the audit-ledger prune is a SQLite thing, not a Bus
+// thing) — maintenance code type-asserts rather than the Bus growing a
+// Prune passthrough per backend.
+func (b *Bus) Sink() Sink { return b.sink }
+
 // Emit persists an event.
 func (b *Bus) Emit(e Event) error { return b.sink.Append(e) }
 

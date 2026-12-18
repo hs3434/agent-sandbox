@@ -82,6 +82,23 @@ func (s *SQLiteSink) Append(e Event) error {
 	return err
 }
 
+// Prune deletes audit events older than the retention window. Default-off
+// (days <= 0 is a no-op): audits are the accountability record, so deletion
+// is always an explicit operator declaration. ts is RFC3339Nano UTC —
+// lexicographic comparison IS chronological for that format.
+func (s *SQLiteSink) Prune(days int) (int64, error) {
+	if days <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
+	res, err := s.db.Exec(`DELETE FROM events WHERE ts < ?`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("audit prune: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // Fingerprint derives the stored sha256 prefix for a secret value.
 func Fingerprint(secret string) string {
 	sum := sha256.Sum256([]byte(secret))

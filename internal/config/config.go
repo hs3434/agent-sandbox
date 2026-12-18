@@ -66,6 +66,13 @@ type Limits struct {
 	// use a large value instead; negative is a misconfiguration rejected
 	// at Validate ("future cutoff sweeps everything incl. running files").
 	CaptureRetentionHours int `yaml:"capture_retention_hours,omitempty"`
+	// AuditRetentionDays bounds the audit ledger's life (2026-12-18): rows
+	// older than this are pruned (boot + every 30min, same cadence as the
+	// capture sweep). 0/absent = KEEP FOREVER — audits are the
+	// accountability record, deletion is an explicit operator declaration,
+	// never a default. Negative is a misconfiguration rejected at
+	// Validate ("a negative window prunes the future").
+	AuditRetentionDays int `yaml:"audit_retention_days,omitempty"`
 }
 
 // ResolveCaptureRetention is the single-hit resolution (I6): user value or
@@ -120,6 +127,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.CaptureRetentionHours < 0 {
 		return fmt.Errorf("limits.capture_retention_hours: negative retention means a future cutoff — the first sweep would delete every capture including running ones; use 0 for the default or omit for 24h")
+	}
+	if c.Limits.AuditRetentionDays < 0 {
+		return fmt.Errorf("limits.audit_retention_days: negative retention means a future cutoff — the first prune would delete every event incl. today's; omit for keep-forever (the default) or set a positive day count")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +

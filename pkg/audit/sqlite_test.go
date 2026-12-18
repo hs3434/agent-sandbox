@@ -67,3 +67,43 @@ func TestSecretsNeverPlaintext(t *testing.T) {
 		t.Fatal("fingerprint missing")
 	}
 }
+
+// TestPruneRetention: the audit-ledger retention contract (2026-12-18) —
+// default-off keeps everything; a positive window deletes only rows older
+// than the cutoff; zero/negative window is a hard no-op at this layer
+// (negatives are rejected earlier, at config.Validate).
+func TestPruneRetention(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old := Event{ID: "old", Timestamp: time.Now().Add(-48 * time.Hour), Tenant: "t", Action: "x", Outcome: "ok"}
+	new := Event{ID: "new", Timestamp: time.Now(), Tenant: "t", Action: "x", Outcome: "ok"}
+	if err := s.Append(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(new); err != nil {
+		t.Fatal(err)
+	}
+	// default-off: days <= 0 prunes nothing
+	if n, err := s.Prune(0); err != nil || n != 0 {
+		t.Fatalf("Prune(0) = %d, %v — keep-forever must be a no-op", n, err)
+	}
+	if n, err := s.Prune(-5); err != nil || n != 0 {
+		t.Fatalf("Prune(-5) = %d, %v — negative must be a no-op here", n, err)
+	}
+	// 1-day window: the 48h-old row goes, today's row stays
+	n, err := s.Prune(1)
+	if err != nil || n != 1 {
+		t.Fatalf("Prune(1) = %d, %v — want exactly the old row", n, err)
+	}
+	got, err := s.Query(Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "new" {
+		t.Fatalf("post-prune events = %+v — the fresh row must survive", got)
+	}
+}
