@@ -213,21 +213,21 @@ func (o *Orchestrator) FilePatch(ctx context.Context, machine, path, oldS, newS 
 // a host-side walk only ever saw the docker workdir and silently missed every
 // remote machine. The target's own rg gives real regex/glob/context semantics
 // on both axes.
-// searchFace is the builtin-engine contract (D-46/D-47): companion
-// machines implement it over the file.search RPC; the docker backend
-// satisfies it with a host-side walk through hostPath translation. One
-// walker, both axes — no target-side rg/grep anywhere. The resource id
-// resolves the env on the docker axis (workdir translation needs the env
-// name); companion machines key off the machine itself.
+// searchFace is the builtin-engine contract: companion machines run the
+// builtin walker behind the file.search RPC; the docker backend runs the
+// search inside the container via exec (2026-12-18: hostPath translation
+// retired — the container namespace is the only file truth on both axes).
+// The resource id resolves the env on the docker axis; companion machines
+// key off the machine itself.
 type searchFace interface {
 	BuiltinSearch(ctx context.Context, id resource.ResourceID, root, pattern, fileGlob string, limit int) (matches string, diags string, err error)
 	BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (matches string, diags string, err error)
 }
 
-// FileSearch runs the builtin engine ON THE TARGET (ported from the Python
+// FileSearch runs the search ON THE TARGET (ported from the Python
 // predecessor's locality rule): companion machines search inside their own
-// filesystem via the file.search RPC; the docker axis walks the container
-// workdir host-side (hostPath translation already exposes it).
+// filesystem via the file.search RPC; the docker axis greps inside the
+// container through exec (result lines only cross back).
 func (o *Orchestrator) FileSearch(ctx context.Context, p shell.SearchParams, machine string) (*shell.SearchResult, error) {
 	if p.Pattern == "" {
 		return nil, fmt.Errorf("pattern is required")

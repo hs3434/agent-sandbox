@@ -2,55 +2,44 @@ package container
 
 import (
 	"archive/tar"
-	"bytes"
 	"io"
-	"os"
-	"path/filepath"
+	"strings"
 )
 
-// tarDir packs a directory as a docker build context.
-func tarDir(dir string) (io.Reader, error) {
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		hdr.Name = filepath.ToSlash(rel)
-		if info.IsDir() {
-			hdr.Name += "/"
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if info.Mode().IsRegular() {
-			f, err := os.Open(path)
+// stripTarPrefix wraps a docker CopyFromContainer stream (whose entries are
+// all prefixed with the base dir name, e.g. `workspace/Dockerfile`) and
+// re-emits the same entries with that single prefix component removed —
+// ImageBuild expects the Dockerfile at the context root. Entries outside
+// the prefix are dropped (defensive: docker only ever emits the prefixed
+// shape for a directory source).
+func stripTarPrefix(rc io.ReadCloser, prefix string) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		tr := tar.NewReader(rc)
+		tw := tar.NewWriter(pw)
+		for {
+			hdr, err := tr.Next()
 			if err != nil {
-				return err
+				return // EOF or stream error both end the copy
 			}
-			defer f.Close()
-			if _, err := io.Copy(tw, f); err != nil {
-				return err
+			name := hdr.Name
+			if i := strings.Index(name, "/"); i >= 0 {
+				name = name[i+1:]
+			} else {
+				continue // the directory entry itself
+			}
+			if name == "" {
+				continue
+			}
+			hdr.Name = name
+			if err := tw.WriteHeader(hdr); err != nil {
+				return
+			}
+			if _, err := io.Copy(tw, tr); err != nil {
+				return
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := tw.Close(); err != nil {
-		return nil, err
-	}
-	return bytes.NewReader(buf.Bytes()), nil
+	}()
+	return pr
 }

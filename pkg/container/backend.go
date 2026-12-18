@@ -24,8 +24,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hs3434/agent-sandbox/pkg/companion"
-
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -115,28 +113,6 @@ func (b *Backend) Capabilities() []resource.Capability {
 
 func workdirFor(workHome, name string) string {
 	return filepath.Join(workHome, name)
-}
-
-// hostPath converts an agent-visible container path to the daemon-side host
-// path. Only valid inside the bind-mount (workdir) — the one deterministic
-// bridge between container and host worlds (spec §7.0).
-func (b *Backend) hostPath(envName, containerPath string) (string, error) {
-	rel := strings.TrimPrefix(filepath.ToSlash(containerPath), WorkdirInContainer)
-	rel = strings.TrimPrefix(rel, "/")
-	if rel == "" {
-		rel = "."
-	}
-	host := filepath.Join(workdirFor(b.workHome, envName), filepath.FromSlash(rel))
-	// containment check: resolved path must stay under the env workdir
-	resolved, err := filepath.Abs(host)
-	if err != nil {
-		return "", fmt.Errorf("resolve %q: %w", containerPath, err)
-	}
-	base, err := filepath.Abs(workdirFor(b.workHome, envName))
-	if err != nil || resolved != base && !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q escapes workdir (constraint: resolution ⊆ workdir)", containerPath)
-	}
-	return resolved, nil
 }
 
 // Create runs a container from spec with the workdir bind-mount. The image is
@@ -839,13 +815,6 @@ var ErrBinary = fmt.Errorf("binary file: file_read is text-only (bound: single f
 // chosen action via shell_exec or container lifecycle).
 var ErrContainerStopped = fmt.Errorf("container_stopped: file operations need a running container; start it explicitly first")
 
-// underWorkspace reports whether the agent path lives in the bind-mount —
-// the one zone with a deterministic container→host translation (fast path).
-func underWorkspace(path string) bool {
-	rel := strings.TrimPrefix(filepath.ToSlash(path), WorkdirInContainer)
-	return rel != "" && strings.HasPrefix(rel, "/") || rel != ""
-}
-
 // readFileViaExec reads any container-namespace path through exec (D-10).
 // base64 is the binary-safe bridge; output decodes then normalizes.
 func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (string, error) {
@@ -870,7 +839,7 @@ func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (strin
 
 // writeFileViaExec writes any container-namespace path through exec:
 // stdin-free — content travels as base64 inside the command, staged to a
-// same-dir temp then mv (atomicity mirror of the host fast path).
+// same-dir temp then mv (atomic overwrite, same as the companion axis).
 func (b *Backend) writeFileViaExec(ctx context.Context, name, path, content string) error {
 	if len(content) > file.MaxFileBytes {
 		return fmt.Errorf("content exceeds the %d MB file cap (D-07)", file.MaxFileBytes/(1024*1024))
@@ -886,6 +855,69 @@ func (b *Backend) writeFileViaExec(ctx context.Context, name, path, content stri
 	return nil
 }
 
+// searchViaExec runs the builtin search semantics inside the container
+// through exec (the docker-axis twin of the companion's file.search).
+// Portable across busybox and GNU userland: find + grep + stat only with
+// flags both implement (find -prune / -exec ... +, grep -HnE, stat -c).
+// Output shapes stay identical to the companion walker: content mode is
+// `path:line:content` lines, files mode is bare paths sorted mtime desc.
+func (b *Backend) searchViaExec(ctx context.Context, name, root, pattern, fileGlob string, limit int, filesMode bool) (string, string, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	if root == "" || root == "." {
+		root = WorkdirInContainer
+	}
+	root = filepath.ToSlash(root)
+	skip := ".git node_modules __pycache__ .venv venv target dist build"
+	prune := skipPruneClause(skip)
+	if filesMode {
+		// name match: find -name handles the exact / *.ext / *substr* shapes.
+		// mtime sort via stat (busybox find has no -printf).
+		glob := fileGlob
+		if glob == "" || glob == "*" {
+			glob = "*"
+		}
+		cmd := fmt.Sprintf(
+			"find %s -type d \\( %s \\) -prune -o -type f -name %s -exec stat -c '%%Y %%n' {} + 2>/dev/null | sort -rn | head -%d | cut -d' ' -f2-",
+			shellQuote(root), prune, shellQuote(glob), limit,
+		)
+		out, err := b.execSimple(ctx, name, cmd)
+		if err != nil && strings.TrimSpace(out) == "" {
+			return "", "", fmt.Errorf("exec files-search: %w", err)
+		}
+		return strings.TrimSpace(out), "", nil
+	}
+	// content mode: find prunes the skip dirs (grep --exclude-dir is GNU-only),
+	// grep -HnE prints path:line:content and one POSIX-compatible exit code
+	// (0 match, 1 no match, >1 error) per batch; the pipeline's exit status
+	// is head's, so a no-match sweep is silent success.
+	globClause := ""
+	if fileGlob != "" && fileGlob != "*" {
+		globClause = " -name " + shellQuote(fileGlob)
+	}
+	cmd := fmt.Sprintf(
+		"find %s -type d \\( %s \\) -prune -o -type f%s -exec grep -HnE -e %s {} + 2>/dev/null | head -%d",
+		shellQuote(root), prune, globClause, shellQuote(pattern), limit,
+	)
+	out, err := b.execSimple(ctx, name, cmd)
+	if err != nil && strings.TrimSpace(out) == "" {
+		// find itself fails on a missing root (exit nonzero, stderr muted):
+		// surface the honest failure instead of silently returning no matches.
+		return "", "", fmt.Errorf("exec search: %w", err)
+	}
+	return strings.TrimSpace(out), "", nil
+}
+
+// skipPruneClause renders the skip-dir list as a find prune predicate.
+func skipPruneClause(skip string) string {
+	parts := make([]string, 0, 8)
+	for _, d := range strings.Fields(skip) {
+		parts = append(parts, "-name "+shellQuote(d))
+	}
+	return strings.Join(parts, " -o ")
+}
+
 // ensureRunning guards file ops against stopped containers (D-22).
 func (b *Backend) ensureRunning(ctx context.Context, name string) error {
 	insp, err := b.cli.ContainerInspect(ctx, name)
@@ -898,75 +930,53 @@ func (b *Backend) ensureRunning(ctx context.Context, name string) error {
 	return nil
 }
 
-// ReadFile reads a file inside the container (D-09/D-10 dual track):
-// /workspace/* takes the host fast path (bind-mount translation), every
-// other container-namespace path goes through exec. Binary content is
-// refused with bounded advice (D-08).
+// ReadFile reads a file inside the container — ONE engine, the container
+// namespace is the only truth (2026-12-18: the host fast path is retired).
+// The old bind-mount translation answered from the daemon's own filesystem;
+// containerized deployments (daemon itself in a container, §13.1) silently
+// diverged — writes landed in the daemon's overlay ("written: true" while
+// the target container saw nothing), reads served shadow copies. One path,
+// one truth: base64 over exec. Binary content is refused with bounded
+// advice (D-08).
 func (b *Backend) ReadFile(ctx context.Context, id resource.ResourceID, path string) (string, error) {
 	name := b.containerName(id)
-	host, hostErr := b.hostPath(name, path)
-	if hostErr == nil {
-		raw, err := os.ReadFile(host)
-		if err == nil {
-			if file.IsBinary(raw) {
-				return "", ErrBinary
-			}
-			return string(file.DecodeText(raw)), nil
-		}
-		// missing file inside a translated path: fall through to exec for a
-		// namespace-truthful error (the host view may lag the container)
-	}
 	if err := b.ensureRunning(ctx, name); err != nil {
 		return "", err
 	}
 	return b.readFileViaExec(ctx, name, path)
 }
 
-// WriteFile writes a file inside the container (dual track mirroring
-// ReadFile); content normalized to UTF-8 LF no BOM either way.
+// WriteFile writes a file inside the container — the exec track only
+// (mirrors ReadFile's single-engine ruling). Content normalized to UTF-8
+// LF no BOM; staged to a same-dir temp then mv (atomicity preserved).
 func (b *Backend) WriteFile(ctx context.Context, id resource.ResourceID, path, content string) error {
 	name := b.containerName(id)
-	host, hostErr := b.hostPath(name, path)
-	if hostErr == nil {
-		if err := os.MkdirAll(filepath.Dir(host), 0o755); err == nil {
-			data := file.Normalize(content)
-			tmp := host + ".tmp-write"
-			if err := os.WriteFile(tmp, data, 0o644); err == nil {
-				if err := os.Rename(tmp, host); err == nil {
-					return nil // fast path landed
-				}
-				os.Remove(tmp)
-			}
-		}
-	}
 	if err := b.ensureRunning(ctx, name); err != nil {
 		return err
 	}
 	return b.writeFileViaExec(ctx, name, path, content)
 }
 
-// BuiltinSearch runs the companion walker host-side over the container's
-// workdir (D-47: one engine, both axes). Root translation reuses hostPath:
-// "." → the env workdir; explicit /workspace/... paths land at the same
-// host files. The container runtime itself is not consulted — the bind
-// mount IS the container's file truth for search purposes.
+// BuiltinSearch runs the search ON THE TARGET (truth T5, the companion
+// axis ruling generalized): grep runs inside the container through exec,
+// only match lines cross back. The host-side walker is retired with the
+// host fast path — a bind mount is a transport detail, never the file
+// truth for a namespace the daemon doesn't share.
 func (b *Backend) BuiltinSearch(ctx context.Context, id resource.ResourceID, root, pattern, fileGlob string, limit int) (string, string, error) {
 	name := b.containerName(id)
-	hostRoot, err := b.hostPath(name, root)
-	if err != nil {
-		return "", "", fmt.Errorf("search root %q: %w", root, err)
+	if err := b.ensureRunning(ctx, name); err != nil {
+		return "", "", err
 	}
-	return companion.FileSearch(hostRoot, pattern, fileGlob, limit)
+	return b.searchViaExec(ctx, name, root, pattern, fileGlob, limit, false)
 }
 
-// BuiltinListFiles is the files-mode twin (D-46): same walker, name match.
-func (b *Backend) BuiltinListFiles(_ context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
+// BuiltinListFiles is the files-mode twin (D-46): same engine, name match.
+func (b *Backend) BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
 	name := b.containerName(id)
-	hostRoot, err := b.hostPath(name, root)
-	if err != nil {
-		return "", "", fmt.Errorf("search root %q: %w", root, err)
+	if err := b.ensureRunning(ctx, name); err != nil {
+		return "", "", err
 	}
-	return companion.FileListFiles(hostRoot, fileGlob, limit)
+	return b.searchViaExec(ctx, name, root, "", fileGlob, limit, true)
 }
 
 // BuildOptions tunes container_build.
@@ -979,19 +989,6 @@ type BuildOptions struct {
 // the daemon (last-write-wins) and double-buffers the context in memory.
 var buildMu sync.Map // container name -> *sync.Mutex
 
-// contextSize is the zero-alloc size pre-pass (C-7): the warning must fire
-// BEFORE tarDir spends the memory, not after.
-func contextSize(dir string) int64 {
-	var total int64
-	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
 // randBldID generates the platform-owned build handle id (C-2): never
 // derived from tag/env/dockerfile (agent-controlled) — injection channel.
 func randBldID() string {
@@ -1002,12 +999,16 @@ func randBldID() string {
 	return "bld-" + hex.EncodeToString(b[:])
 }
 
-// BuildAsync builds an image from a Dockerfile inside the env workdir and
-// returns a ledger handle immediately (spec D-35): the build runs in a
-// background goroutine streaming the daemon's JSON progress to the host-side
-// capture log; terminal state fires image_built/build_failed audit via the
-// same death-hook plumbing as exec handles.
-// Path resolution ⊆ workdir is physics: the daemon only sees the bind-mount.
+// BuildAsync builds an image from a Dockerfile inside the container's
+// workdir and returns a ledger handle immediately (spec D-35): the build
+// runs in a background goroutine streaming the daemon's JSON progress to
+// the host-side capture log; terminal state fires image_built/build_failed
+// audit via the same death-hook plumbing as exec handles.
+// The build context is pulled FROM the target through CopyFromContainer
+// (docker's own tar stream) — the container namespace stays the only truth
+// (2026-12-18: the host-side tarDir walk retired with the host fast path;
+// containerized daemons cannot see the bind-mount source, and pretending
+// otherwise built images from ghost contexts).
 func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts BuildOptions) (*Handle, string, error) {
 	if opts.Tag == "" {
 		return nil, "", fmt.Errorf("tag is required (explicit tags prevent collision)")
@@ -1017,26 +1018,19 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 	if dfRel == "" {
 		dfRel = "Dockerfile"
 	}
-	hostDF, err := b.hostPath(name, dfRel)
-	if err != nil {
-		return nil, "", fmt.Errorf("bad_path: %w", err)
+	if err := b.ensureRunning(ctx, name); err != nil {
+		return nil, "", fmt.Errorf("build source %q: %w", name, err)
 	}
-	if _, err := os.Stat(hostDF); err != nil {
-		return nil, "", fmt.Errorf("dockerfile_missing: %q not found in workdir", dfRel)
-	}
-
-	// size pre-pass (C-7/D-36): soft warning BEFORE the memory is spent
-	const maxCtx = 100 << 20 // 100MB
-	warn := ""
-	if n := contextSize(workdirFor(b.workHome, name)); n > maxCtx {
-		warn = fmt.Sprintf("build context is %dMB (> %dMB); consider .dockerignore — tarring will buffer it in daemon memory", n>>20, maxCtx>>20)
+	// dockerfile presence check is namespace-truthful (exec, not host stat)
+	if _, err := b.readFileViaExec(ctx, name, dfRel); err != nil {
+		return nil, "", fmt.Errorf("dockerfile_missing: %q not found in the container workdir", dfRel)
 	}
 
 	// per-env build mutex (C-9): second concurrent build = typed refusal
 	muAny, _ := buildMu.LoadOrStore(name, &sync.Mutex{})
 	mu := muAny.(*sync.Mutex)
 	if !mu.TryLock() {
-		return nil, warn, fmt.Errorf("build_in_progress: env %q already has a build running (wait for it before rebuilding)", name)
+		return nil, "", fmt.Errorf("build_in_progress: env %q already has a build running (wait for it before rebuilding)", name)
 	}
 
 	h := &Handle{
@@ -1049,14 +1043,23 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 	outputPath := b.outputPath(h.ID)
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		mu.Unlock()
-		return nil, warn, fmt.Errorf("capture plane: %w", err)
+		return nil, "", fmt.Errorf("capture plane: %w", err)
 	}
 
-	buildCtx, err := tarDir(workdirFor(b.workHome, name))
+	// pull the whole workdir as the build context (docker's native tar).
+	// CopyFromContainer prefixes every entry with the base dir name
+	// ("workspace/Dockerfile") — stripTarPrefix re-emits them at the
+	// context root, the shape ImageBuild expects.
+	rawTar, _, err := b.cli.CopyFromContainer(ctx, name, WorkdirInContainer)
 	if err != nil {
 		mu.Unlock()
-		return nil, warn, fmt.Errorf("build context: %w", err)
+		return nil, "", fmt.Errorf("build context pull: %w", err)
 	}
+	ctxTar := stripTarPrefix(rawTar, filepath.Base(WorkdirInContainer))
+	// NOTE: ownership of both streams transfers to the build goroutine —
+	// closing on return would hand ImageBuild a dead stream (the goroutine
+	// outlives this function by design, D-35).
+
 	// detached ctx: the build outlives the MCP tool call that started it —
 	// the request-scoped ctx cancels the moment container_build returns
 	// ("context canceled" in the capture log was exactly this).
@@ -1071,9 +1074,10 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 			return
 		}
 		defer f.Close()
-		resp, berr := b.cli.ImageBuild(bctx, buildCtx, types.ImageBuildOptions{
+		defer rawTar.Close() // consumed here — the stream's only reader lives in this goroutine
+		resp, berr := b.cli.ImageBuild(bctx, ctxTar, types.ImageBuildOptions{
 			Tags:       []string{opts.Tag},
-			Dockerfile: filepath.Base(hostDF),
+			Dockerfile: filepath.ToSlash(dfRel),
 		})
 		if berr != nil {
 			fmt.Fprintf(f, "ERROR: %v\n", berr)
@@ -1113,7 +1117,7 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 			}
 		}
 	}()
-	return h, warn, nil
+	return h, "", nil
 }
 
 // clip truncates output keeping the tail (spec §4.2: 截断留尾).

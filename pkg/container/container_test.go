@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,6 +159,52 @@ func TestFileOperations(t *testing.T) {
 	}
 }
 
+// TestFileSearchExec exercises the exec-based docker-axis search: portable
+// find/grep/stat flags only (busybox:latest here), skip-dir pruning, file
+// glob filtering, and the files-mode mtime listing.
+func TestFileSearchExec(t *testing.T) {
+	b := newBackend(t)
+	ctx := context.Background()
+	meta, _ := b.Create(ctx, "t-search-1", spec("t-search-1"))
+	defer b.Remove(ctx, meta.ID, true)
+	for p, c := range map[string]string{
+		"a.txt":              "alpha needle\n",
+		"sub/b.txt":          "beta needle\n",
+		"node_modules/c.txt": "gamma needle\n",
+		"skip.log":           "delta needle\n",
+	} {
+		if err := b.WriteFile(ctx, meta.ID, p, c); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	// content mode: matches land, skip dir pruned, glob filters
+	out, _, err := b.BuiltinSearch(ctx, meta.ID, ".", "needle", "*.txt", 100)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	for _, want := range []string{"a.txt:1:alpha needle", "sub/b.txt:1:beta needle"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("search missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"node_modules", "skip.log"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("search leaked %q:\n%s", bad, out)
+		}
+	}
+	// files mode: mtime-sorted path list, skip dir pruned
+	files, _, err := b.BuiltinListFiles(ctx, meta.ID, ".", "*.txt", 100)
+	if err != nil {
+		t.Fatalf("list files: %v", err)
+	}
+	if !strings.Contains(files, "a.txt") || !strings.Contains(files, "sub/b.txt") {
+		t.Fatalf("files list incomplete:\n%s", files)
+	}
+	if strings.Contains(files, "node_modules") {
+		t.Fatalf("files list leaked node_modules:\n%s", files)
+	}
+}
+
 func TestContainerBuildAndRecreate(t *testing.T) {
 	b := newBackend(t)
 	ctx := context.Background()
@@ -283,7 +330,10 @@ func TestBuildAsyncMutex(t *testing.T) {
 	ctx := context.Background()
 	meta, _ := b.Create(ctx, "t-bld-m", spec("t-bld-m"))
 	defer b.Remove(ctx, meta.ID, true)
-	_ = b.WriteFile(ctx, meta.ID, "Dockerfile", "FROM busybox:latest\nRUN sleep 8\n")
+	// unique per-run layer: a cache hit would finish the first build before
+	// BuildAsync even returns, racing the mutex assertion below
+	token := fmt.Sprintf("t-bld-m-%d", time.Now().UnixNano())
+	_ = b.WriteFile(ctx, meta.ID, "Dockerfile", "FROM busybox:latest\nRUN echo "+token+" > /tok && sleep 8\n")
 	h1, _, err := b.BuildAsync(ctx, meta.ID, BuildOptions{Tag: "t-bld-m:a"})
 	if err != nil {
 		t.Fatalf("first build: %v", err)
@@ -302,19 +352,4 @@ func TestBuildAsyncMutex(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	_ = b.Remove(ctx, meta.ID, true)
-}
-
-func TestBuildAsyncSizeWarning(t *testing.T) {
-	b := newBackend(t)
-	ctx := context.Background()
-	meta, _ := b.Create(ctx, "t-bld-w", spec("t-bld-w"))
-	defer b.Remove(ctx, meta.ID, true)
-	// >1MB in a 2-byte threshold can't be injected — threshold is const; here
-	// we verify the pre-pass computes nonzero and warning fires for big dirs
-	// is covered by e2e (T7) with a real >100MB dir. This test exercises the
-	// pre-pass function directly.
-	n := contextSize(workdirFor(b.workHome, b.containerName(meta.ID)))
-	if n < 0 {
-		t.Fatalf("contextSize negative: %d", n)
-	}
 }
