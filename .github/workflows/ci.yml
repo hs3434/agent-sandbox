@@ -27,7 +27,7 @@ jobs:
           go test ./... -timeout 10m 2>&1 | tee /tmp/test.log
           rc=${PIPESTATUS[0]}
           if [ $rc -ne 0 ]; then
-            grep -nE -- '--- FAIL|^FAIL|panic:|Error Trace|Error:|expected|got ' /tmp/test.log | head -40 | while IFS= read -r line; do
+            grep -nE -A4 -- '--- FAIL' /tmp/test.log | head -40 | while IFS= read -r line; do
               echo "::error::$line"
             done
           fi
