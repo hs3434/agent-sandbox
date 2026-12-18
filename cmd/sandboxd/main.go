@@ -84,11 +84,13 @@ func main() {
 
 	// ssh machines (declarative, AD-026): connect each on startup
 	namedBackends := map[string]*remoteMachine{}
+	var remoteBe *remote.Backend
 	if len(cfg.Machines) > 0 {
-		remoteBe, err := remote.Open()
+		rb, err := remote.Open()
 		if err != nil {
 			fatal("remote backend: %v", err)
 		}
+		remoteBe = rb
 		defer remoteBe.Close()
 		for name, m := range cfg.Machines {
 			t := remote.Target{Name: name, Host: m.Host, Port: m.Port,
@@ -191,6 +193,14 @@ func main() {
 		Orch:   orchestratorFaceAdapter{orch},
 	})
 	log.Printf("sandboxd ready: work_home=%s machines=%d", cfg.Storage.WorkHome, len(cfg.Machines))
+
+	// config hot-reload (SIGHUP): the machine set reconciles in place —
+	// the "default answer" of the machine_connect P1 reservation (AD-026).
+	// Sessions/handles/docker axis untouched; a broken config keeps the
+	// current one in charge.
+	sup := &machineSupervisor{remoteBe: remoteBe, backends: namedBackends, auditRow: deployAudit}
+	startHotReload(*cfgPath, sup)
+
 	ctx := context.Background()
 	var runErr error
 	if *httpAddr != "" {

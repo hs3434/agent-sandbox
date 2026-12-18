@@ -158,6 +158,22 @@ func (b *Backend) TargetOf(name string) (Target, bool) {
 	return st.target, true
 }
 
+// Disconnect tears down one machine's master and drops it from the
+// registry (config hot-reload path): sessions/async handles already
+// bound to it fail honestly (machine unknown), the same as a machine
+// declared-then-removed across a daemon restart. The companion side is
+// NOT touched — ~/.sandboxd-server stays on the remote home; a re-declare
+// re-adopts it (probe→adopt, D-44).
+func (b *Backend) Disconnect(name string) {
+	b.mu.Lock()
+	st := b.machines[name]
+	delete(b.machines, name)
+	b.mu.Unlock()
+	if st != nil {
+		_ = b.masterExit(st)
+	}
+}
+
 // masterUp builds/rebuilds the ControlMaster (transparent rebuild path).
 func (b *Backend) masterUp(st *machineState) error {
 	_ = b.masterExit(st) // clean any stale socket

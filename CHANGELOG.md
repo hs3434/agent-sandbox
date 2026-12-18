@@ -5,6 +5,10 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Config hot-reload (SIGHUP) — the "default answer" of the machine_connect P1 reservation (AD-026), zero new tools: the operator edits sandbox.yaml and the ssh-axis machine set reconciles in place (added → connect + arm deployer + boot-scan, identical to the boot wiring so a mid-flight machine behaves exactly like one declared at startup; removed → Disconnect with the remote companion installation left in ~/.sandboxd-server, re-declare re-adopts via probe→adopt — only reported, never destroyed, the reconcile philosophy; changed host/port/key/os → reconnect under the new declaration; unchanged → idempotent no-op). A broken config keeps the current one in charge — a typo must never take the daemon's machines down. Verified end-to-end on the loopback machine: add/changed/remove/re-add through SIGHUP, companion re-adopted to active mode, broken-config rejection [2026-12-18]
+
 ## [v0.2.0] - 2026-12-18
 
 - Bound the audit ledger and the companion capture plane — the last two unbounded-growth surfaces (2026-12-18): `limits.audit_retention_days` prunes old audit events (boot + 30min cadence, `Prune(days)` on the SQLite sink; **default keep-forever** — deletion of the accountability record is an explicit operator declaration, negatives rejected at Validate) and the companion capture file caps at **32MB per launch** (protocol framing limit's twin) with a visible `[truncated at 32MB capture cap]` marker in the file itself and C-11 drain-for-life preserved (the child never blocks). Two e2e-earned fixes: bootstrap absolutized BOOTSTRAP_DIR before cd (a relative dir baked a host-relative `work_home_host` into sandbox.yaml — resolved against the wrong filesystem) and the ListNames ownership-label fossil comment corrected to record the real mechanism (ledger sovereignty, AD-030; no instance lock needed — two daemons over one docker host never fight, the other's containers are Unmanaged noise, not hazard)
