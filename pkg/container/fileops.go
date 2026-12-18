@@ -18,6 +18,7 @@ func stripTarPrefix(rc io.ReadCloser, prefix string) io.Reader {
 		defer pw.Close()
 		tr := tar.NewReader(rc)
 		tw := tar.NewWriter(pw)
+		defer tw.Close() // tar.Writer.Close writes the end-of-archive trailer
 		for {
 			hdr, err := tr.Next()
 			if err != nil {
