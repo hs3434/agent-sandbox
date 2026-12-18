@@ -90,7 +90,7 @@ dockers:
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.title=agent-sandbox"
-      - "--label=org.opencontainers.image.source={{ .GitHubURL }}"
+      - "--label=org.opencontainers.image.source=https://github.com/hs3434/agent-sandbox"
       - "--label=org.opencontainers.image.version={{ .Tag }}"
       - "--build-arg=VERSION={{ .Tag }}"
   - id: sandboxd-linux-arm64
@@ -103,6 +103,6 @@ dockers:
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.title=agent-sandbox"
-      - "--label=org.opencontainers.image.source={{ .GitHubURL }}"
+      - "--label=org.opencontainers.image.source=https://github.com/hs3434/agent-sandbox"
       - "--label=org.opencontainers.image.version={{ .Tag }}"
       - "--build-arg=VERSION={{ .Tag }}"

@@ -5,3 +5,4 @@ sandboxd
 
 sandboxd-server
 sandboxd-server.exe
+dist/
