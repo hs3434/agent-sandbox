@@ -14,6 +14,14 @@ set -eu
 
 REPO="hs3434/agent-sandbox"
 BOOTSTRAP_DIR="${BOOTSTRAP_DIR:-$PWD/agent-sandbox-deploy}"
+# Absolute is mandatory BEFORE cd: §13.1 writes the host-side work path
+# into sandbox.yaml, and the docker daemon resolves it against the HOST
+# filesystem — a relative dir would bake "deploy/work" into the config
+# (resolves to nothing from the daemon's viewpoint) and nest deploy/deploy.
+case "$BOOTSTRAP_DIR" in
+    /*) ;;
+    *)  BOOTSTRAP_DIR="$PWD/$BOOTSTRAP_DIR" ;;
+esac
 
 say() { printf '\033[1;32m==>\033[0m %s\n' "$1"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$1" >&2; exit 1; }
@@ -40,7 +48,8 @@ if [ -f sandbox.yaml ]; then
     say "config exists: sandbox.yaml (kept)"
 else
     # host-side work dir: the daemon (in-container) creates bind mounts
-    # from THIS path — §13.1 dual-path (containerized=true demands it)
+    # from THIS path — §13.1 dual-path (containerized=true demands it).
+    # BOOTSTRAP_DIR was absolutized at the top of the script (before cd).
     host_work="$BOOTSTRAP_DIR/work"
     mkdir -p "$host_work" ssh
     cat > sandbox.yaml << EOF
