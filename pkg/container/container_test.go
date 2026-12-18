@@ -172,6 +172,14 @@ func TestFileSearchExec(t *testing.T) {
 	ctx := context.Background()
 	meta, _ := b.Create(ctx, "t-search-1", spec("t-search-1"))
 	defer b.Remove(ctx, meta.ID, true)
+	// pre-create subdirs from the host side: directories made by container
+	// root inside the bind mount are root-owned, and a rootful-docker CI
+	// runner's t.TempDir cleanup cannot unlink files under them.
+	for _, d := range []string{"sub", "node_modules"} {
+		if err := os.MkdirAll(filepath.Join(b.workHome, "t-search-1", d), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
 	for p, c := range map[string]string{
 		"a.txt":              "alpha needle\n",
 		"sub/b.txt":          "beta needle\n",
