@@ -1,8 +1,8 @@
 docs/business/
 .tmp-e2e/
 .tmp-win/
-sandboxd
+/sandboxd
 
-sandboxd-server
-sandboxd-server.exe
+/sandboxd-server
+/sandboxd-server.exe
 dist/
