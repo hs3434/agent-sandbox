@@ -94,7 +94,7 @@ type ExecEnvSpec struct {
 	//                  baked into a Dockerfile run AS the body (the image
 	//                  author decides what the body runs — a Dockerfile CMD
 	//                  overrides nothing).
-	Mode string
+	Mode         string
 	Capabilities []Capability
 	Limits       Limits
 	Tags         map[string]string
