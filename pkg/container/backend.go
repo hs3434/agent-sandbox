@@ -153,21 +153,28 @@ func (b *Backend) Create(ctx context.Context, name string, spec resource.ExecEnv
 		return nil, fmt.Errorf("workdir mkdir: %w", err)
 	}
 	cfg := &container.Config{
-		Image:      img,
-		WorkingDir: WorkdirInContainer,
-		Tty:        false,
+		Image: img,
+		Tty:   false,
 	}
 	if spec.Mode == resource.ModeImage {
-		// image mode: no Cmd override — docker falls back to the image's
-		// own CMD (then ENTRYPOINT semantics). The Dockerfile decides what
-		// the body runs; a declarative service IS the body. inspect
-		// tail=N reads its console; body_died is the service crashing.
+		// image mode: no Cmd AND no WorkingDir override — docker falls
+		// back to the image's own CMD/ENTRYPOINT and WORKDIR. The
+		// Dockerfile decides what the body runs AND where; a declarative
+		// service IS the body. inspect tail=N reads its console;
+		// body_died is the service crashing.
+		// (First cut overrode WorkingDir unconditionally: the image's
+		// WORKDIR /app was silently rewritten to /workspace and CMD
+		// ["python","server.py"] died with "can't open file" — caught by
+		// the live round, PID-1 evidence in docker inspect.)
 	} else {
 		// exec mode (default): keep the container alive without a real
 		// workload — a sleeping shell the agent's execs attach around.
 		// PID 1 must honour SIGTERM — `sleep infinity` ignores it, so
 		// every stop burned the full grace window (60s) before SIGKILL.
+		// The exec carrier also pins the workspace: relative paths anchor
+		// to /workspace (containerAbsPath ruling).
 		cfg.Cmd = []string{"sh", "-c", "trap 'exit 0' TERM; sleep infinity & wait"}
+		cfg.WorkingDir = WorkdirInContainer
 	}
 	hostCfg := &container.HostConfig{
 		Binds: []string{workdirFor(b.hostWorkHome, name) + ":" + WorkdirInContainer},

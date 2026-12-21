@@ -416,7 +416,7 @@ func (a orchestratorFaceAdapter) Create(ctx context.Context, opts mcpserver.Crea
 	if err != nil {
 		return nil, err
 	}
-	return &mcpserver.ResourceMeta{ID: string(m.ID), Status: string(m.Status), Backend: m.Backend}, nil
+	return &mcpserver.ResourceMeta{ID: string(m.ID), Status: string(m.Status), Backend: m.Backend, Mode: m.Mode}, nil
 }
 
 func (a orchestratorFaceAdapter) Remove(ctx context.Context, id string, purge bool) error {

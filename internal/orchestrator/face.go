@@ -918,6 +918,7 @@ func (o *Orchestrator) Inspect(ctx context.Context, id string, tailLines int) (m
 		"backend":    m.Backend,
 		"status":     string(m.Status),
 		"image":      m.Image,
+		"mode":       m.Mode, // body PID-1 mode ("" = exec carrier — legacy rows)
 		"workdir":    o.WorkdirFor(name),
 		"created_at": m.CreatedAt.UTC().Format(time.RFC3339),
 	}
