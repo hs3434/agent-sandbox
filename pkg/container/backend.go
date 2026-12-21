@@ -345,6 +345,11 @@ func (b *Backend) Exec(ctx context.Context, id resource.ResourceID, cmd string, 
 		Cmd:          []string{"/bin/sh", "-c", cmd},
 		AttachStdout: true,
 		AttachStderr: true,
+		// cwd pinned: relative paths mean /workspace (containerAbsPath),
+		// same base the file tools anchor to — never inherit the image's
+		// WORKDIR (image mode would otherwise run in /app while file ops
+		// resolve /workspace/...: two relative bases in one body).
+		WorkingDir: WorkdirInContainer,
 	}
 	attach, err := b.cli.ContainerExecCreate(ctx, b.containerName(id), execCfg)
 	if err != nil {
@@ -443,6 +448,8 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 		Cmd:          []string{"/bin/sh", "-c", pidCmd},
 		AttachStdout: true,
 		AttachStderr: true,
+		// cwd pinned to the workspace base (same rule as blocking Exec)
+		WorkingDir: WorkdirInContainer,
 	}
 	attach, err := b.cli.ContainerExecCreate(ctx, name, execCfg)
 	if err != nil {
@@ -1253,6 +1260,8 @@ func (b *Backend) OpenSession(ctx context.Context, id resource.ResourceID, shell
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
+		// cwd pinned to the workspace base (same rule as one-shot exec)
+		WorkingDir: WorkdirInContainer,
 	}
 	attach, err := b.cli.ContainerExecCreate(ctx, b.containerName(id), execCfg)
 	if err != nil {

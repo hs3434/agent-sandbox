@@ -425,3 +425,74 @@ func TestBuildAsyncMutex(t *testing.T) {
 	}
 	_ = b.Remove(ctx, meta.ID, true)
 }
+
+// TestImageModeExecCwdPinned pins the one-base ruling for image-mode bodies
+// (AD-040): PID 1 keeps the image's WORKDIR (/app), but execs — blocking,
+// async and sessions — still start in /workspace, the same base the file
+// tools' containerAbsPath anchors to (AD-038). Without the pin, docker exec
+// inherits the container WORKDIR and relative paths split into two bases.
+func TestImageModeExecCwdPinned(t *testing.T) {
+	b := newBackend(t)
+	ctx := context.Background()
+	src, err := b.Create(ctx, "t-imgmode-src", spec("t-imgmode-src"))
+	if err != nil {
+		t.Fatalf("create src: %v", err)
+	}
+	defer b.Remove(ctx, src.ID, true)
+	_ = b.WriteFile(ctx, src.ID, "Dockerfile",
+		"FROM busybox:latest\nWORKDIR /app\nCMD [\"sh\",\"-c\",\"trap 'exit 0' TERM; sleep 3600 & wait\"]\n")
+	tag := fmt.Sprintf("t-imgmode:%d", time.Now().UnixNano())
+	h, _, err := b.BuildAsync(ctx, src.ID, BuildOptions{Tag: tag})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(b.outputPath(h.ID)); err == nil &&
+			(bytes.Contains(data, []byte("IMAGE_ID")) || bytes.Contains(data, []byte("ERROR"))) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	meta, err := b.Create(ctx, "t-imgmode-run", resource.ExecEnvSpec{Image: tag, Mode: resource.ModeImage})
+	if err != nil {
+		t.Fatalf("create image-mode: %v", err)
+	}
+	defer b.Remove(ctx, meta.ID, true)
+
+	// blocking exec: cwd is the pinned workspace base, not the image's /app
+	res, err := b.Exec(ctx, meta.ID, "pwd")
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if got := strings.TrimSpace(res.Stdout); got != WorkdirInContainer {
+		t.Fatalf("image-mode exec cwd = %q, want %s (pinned)", got, WorkdirInContainer)
+	}
+	// PID 1 still runs with the image WORKDIR (the pin is for execs only)
+	res, err = b.Exec(ctx, meta.ID, "readlink /proc/1/cwd")
+	if err != nil {
+		t.Fatalf("exec proc1: %v", err)
+	}
+	if got := strings.TrimSpace(res.Stdout); got != "/app" {
+		t.Fatalf("PID1 cwd = %q, want /app (image WORKDIR must stay intact)", got)
+	}
+	// async exec: same pinned base (visible via the file it writes)
+	ah, err := b.ExecAsync(ctx, meta.ID, "pwd > /workspace/async-cwd.txt")
+	if err != nil {
+		t.Fatalf("exec_async: %v", err)
+	}
+	wait := time.Now().Add(5 * time.Second)
+	for time.Now().Before(wait) {
+		if h2, _ := b.WaitHandle(ctx, ah.ID); h2 != nil && h2.State == HandleDead {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	got, err := b.ReadFile(ctx, meta.ID, "async-cwd.txt")
+	if err != nil {
+		t.Fatalf("read async cwd: %v", err)
+	}
+	if strings.TrimSpace(got) != WorkdirInContainer {
+		t.Fatalf("image-mode async exec cwd = %q, want %s (pinned)", strings.TrimSpace(got), WorkdirInContainer)
+	}
+}

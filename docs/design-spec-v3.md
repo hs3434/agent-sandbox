@@ -1,7 +1,7 @@
 # Design Spec v3 — Agent 操作现实的支点（原"Sandbox 平台"）
 
 > 状态：v3.30 — 2026-11-25，**P0 施工基线**
-> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）；v3.33 裁定：shell_exec 无隐式默认会话（smp-parity 有意豁免，持久状态 = 显式 shell_new + shell_id，description 携带 recipe）（AD-039）
+> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）；v3.33 裁定：shell_exec 无隐式默认会话（smp-parity 有意豁免，持久状态 = 显式 shell_new + shell_id，description 携带 recipe）（AD-039）；v3.34 身体模式：container_create mode=image——Dockerfile 的 CMD/ENTRYPOINT 即身体（exec 载体保持默认），exec 三入口 WorkingDir 钉死 /workspace，PID-1 信号纪律归镜像作者（AD-040）
 > 依据：云厂商资源管理哲学（AWS/Azure/GCP/阿里云/腾讯云收敛）+ Agent 执行场景分析
 > 核心哲学：
 > 1. **第一性 = 赋能操作**：给 AI 身体（执行环境）和手（操作原语），让 AI 像人一样操作现实
@@ -1762,4 +1762,39 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   忘带 shell_id 且显式 recipe 无法纠正），再按 AD-004 评估 opt-in 开关
 - 影响: §4.2 补裁定段落；shell_exec description 更新（tools.go 注册处）；
   无代码行为变化
+- 日期: 2026-12-21
+
+### AD-040: 身体模式 mode=image——Dockerfile 决定身体跑什么（v3.34）
+
+- 状态: Accepted
+- 背景: container_create 此前无条件用 exec 载体覆盖镜像的
+  CMD/ENTRYPOINT（`sh -c "trap 'exit 0' TERM; sleep infinity & wait"`）
+  ——Dockerfile 里声明的服务命令被静默丢弃，声明式服务（HTTP 等长期
+  进程）无法作为身体运行，只能塞进 async exec 句柄。真实消费者（agent
+  用 docker 起持久化服务）提出需求，AD-004 门槛过
+- 备选方案:
+  - cmd 参数直通（调用时传完整命令）: 拒绝 — 两个真相源（Dockerfile
+    CMD 成死声明）、任意 PID-1 是平台扛不住的承诺（信号/回收语义）
+  - 无条件尊重镜像 CMD: 拒绝 — python:3.14-slim 的 CMD 是 python3 交互
+    REPL，非 TTY 下立即退出，exec 载体语义是平台默认（身体与工作分离）
+  - mode 枚举（exec|image）: 采纳 — 显式、可持久化、可校验（未知值
+    报错，不静默回落）
+- 决策: ① container_create 增 mode：exec（默认，行为不变，exec 载体）
+  / image（不注入 Cmd 也不注入 WorkingDir——镜像自己的 CMD/ENTRYPOINT
+  和 WORKDIR 生效，服务即身体）；mode 归一化（"" → exec）并落库 spec，
+  create 响应与 resource_inspect 回显；② **exec 三入口（blocking /
+  async / session）WorkingDir 全部钉死 /workspace**——image 模式的身体
+  WORKDIR 归镜像（/app），但 exec 的相对路径基准必须与文件工具的
+  containerAbsPath 同一基准（AD-038「一场一基准」），不赌 exec 继承
+  cwd（真机实测抓到的缝：image 模式 shell_exec pwd=/app 而 file_write
+  相对落 /workspace，两套相对基准）；③ image 模式下 PID-1 信号纪律归
+  镜像作者：Linux 不给无 handler 的 PID 1 送 SIGTERM（真机实测
+  `docker kill -s TERM` 后仍 running），container_remove 将烧满
+  DefaultStopTimeout（10s 窗口）后 SIGKILL——Dockerfile 作者自行
+  trap/用 tini 等 init
+- 影响: pkg/resource ExecEnvSpec.Mode / Meta.Mode；pkg/container Create
+  分叉 + Exec/ExecAsync/OpenSession WorkingDir 钉死；pkg/store spec
+  encode/decode 带 mode；orchestrator Create 归一化+校验；mcpserver
+  schema/description；回归测试 TestImageModeExecCwdPinned /
+  TestCreateModeNormalization
 - 日期: 2026-12-21
