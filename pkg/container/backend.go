@@ -83,6 +83,7 @@ type Backend struct {
 	hostWorkHome string // docker-API view: bind sources only
 	tenant       string
 	network      string
+	hookMu       sync.RWMutex // guards onHandleDead (set once at wiring, read on every async completion)
 	onHandleDead func(handleID string, terminal string)
 }
 
@@ -575,8 +576,8 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 				if isNotFound(err) {
 					// container itself is gone: the process cannot be alive
 					// and the wrapper file died with it — honest unknown (D-21)
-					if b.onHandleDead != nil {
-						b.onHandleDead(h.ID, "exit_unknown")
+					if fn := b.handleDeadHook(); fn != nil {
+						fn(h.ID, "exit_unknown")
 					}
 					return
 				}
@@ -611,8 +612,8 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 				}
 				term = "exit_unknown" // dead ≥ grace with no code — honest fact
 			}
-			if b.onHandleDead != nil {
-				b.onHandleDead(h.ID, term)
+			if fn := b.handleDeadHook(); fn != nil {
+				fn(h.ID, term)
 			}
 			return
 		}
@@ -663,8 +664,8 @@ func (b *Backend) watchBuildImage(handleID, tag string) {
 		_, _, err := b.cli.ImageInspectWithRaw(ctx, tag)
 		cancel()
 		if err == nil {
-			if b.onHandleDead != nil {
-				b.onHandleDead(handleID, "exited(0)")
+			if fn := b.handleDeadHook(); fn != nil {
+				fn(handleID, "exited(0)")
 			}
 			return
 		}
@@ -684,8 +685,8 @@ func (b *Backend) watchExecInspect(handleID string) {
 		if err != nil {
 			if isNotFound(err) {
 				// exec instance vanished: container restart/prune — unknown end
-				if b.onHandleDead != nil {
-					b.onHandleDead(handleID, "exit_unknown")
+				if fn := b.handleDeadHook(); fn != nil {
+					fn(handleID, "exit_unknown")
 				}
 				return
 			}
@@ -693,8 +694,8 @@ func (b *Backend) watchExecInspect(handleID string) {
 		}
 		if !insp.Running {
 			term := fmt.Sprintf("exited(%d)", insp.ExitCode)
-			if b.onHandleDead != nil {
-				b.onHandleDead(handleID, term)
+			if fn := b.handleDeadHook(); fn != nil {
+				fn(handleID, term)
 			}
 			return
 		}
@@ -753,8 +754,20 @@ func terminalFromExitOut(exitOut string) string {
 // SetHandleDeadHook registers the death-notification callback the orchestrator
 // installs (audit event + piggyback delivery); terminal is the D-21 tri-state
 // ("exited(N)" | "signaled(N)" | "exit_unknown"); nil = fire-and-forget.
+// Guarded by hookMu: completion goroutines read the hook concurrently with
+// test/daemon wiring (race-detector finding in TestBuildAsyncLedger).
 func (b *Backend) SetHandleDeadHook(fn func(handleID string, terminal string)) {
+	b.hookMu.Lock()
 	b.onHandleDead = fn
+	b.hookMu.Unlock()
+}
+
+// handleDeadHook snapshots the current callback (nil-safe).
+func (b *Backend) handleDeadHook() func(handleID string, terminal string) {
+	b.hookMu.RLock()
+	fn := b.onHandleDead
+	b.hookMu.RUnlock()
+	return fn
 }
 
 // execSimple runs a short command and returns trimmed stdout (internal probe
@@ -1107,8 +1120,8 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 		defer mu.Unlock()
 		f, ferr := os.OpenFile(outputPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if ferr != nil {
-			if b.onHandleDead != nil {
-				b.onHandleDead(h.ID, "exit_unknown")
+			if fn := b.handleDeadHook(); fn != nil {
+				fn(h.ID, "exit_unknown")
 			}
 			return
 		}
@@ -1120,8 +1133,8 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 		})
 		if berr != nil {
 			fmt.Fprintf(f, "ERROR: %v\n", berr)
-			if b.onHandleDead != nil {
-				b.onHandleDead(h.ID, "build_failed")
+			if fn := b.handleDeadHook(); fn != nil {
+				fn(h.ID, "build_failed")
 			}
 			return
 		}
@@ -1148,11 +1161,11 @@ func (b *Backend) BuildAsync(ctx context.Context, id resource.ResourceID, opts B
 			}
 		}
 		f.Sync()
-		if b.onHandleDead != nil {
+		if fn := b.handleDeadHook(); fn != nil {
 			if failed {
-				b.onHandleDead(h.ID, "build_failed")
+				fn(h.ID, "build_failed")
 			} else {
-				b.onHandleDead(h.ID, "exited(0)")
+				fn(h.ID, "exited(0)")
 			}
 		}
 	}()

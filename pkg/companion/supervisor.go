@@ -415,12 +415,19 @@ func (s *Supervisor) Kill(handleID string) error {
 	if ok {
 		s.killMarks[handleID] = true // mark-before-kill (R2-7)
 	}
+	// State must be read under the lock: reapBatch writes State
+	// concurrently; an unlocked read here is a data race (caught by -race
+	// in TestTTLBlockedByRunningProc — Kill vs the reaper tick).
+	state := ProcUnknown
+	if ok {
+		state = p.State
+	}
 	s.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("handle %q unknown", handleID)
 	}
-	if p.State != ProcRunning {
-		return fmt.Errorf("handle %q already terminal (%s)", handleID, p.State)
+	if state != ProcRunning {
+		return fmt.Errorf("handle %q already terminal (%s)", handleID, state)
 	}
 	if !pidAlive(p.PGID) {
 		return fmt.Errorf("handle %q: process %d gone (reaper will resolve the terminal state)", handleID, p.PGID)
