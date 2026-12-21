@@ -673,3 +673,31 @@ func TestSessionCapNoticeClearsOnDeath(t *testing.T) {
 		t.Fatalf("terminated session must not count toward cap, got %q", info.Notice)
 	}
 }
+
+// TestCreateModeNormalization pins the body-mode contract: "" → exec
+// (carrier default); "image" passes through; unknown modes are a contract
+// ERROR, not a silent fallback (mode drives PID-1 identity — the wrong
+// body shape would mislead every later op on the resource).
+func TestCreateModeNormalization(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// default: exec carrier
+	m, err := h.orch.Create(ctx, CreateOpts{Name: "m-def"})
+	if err != nil {
+		t.Fatalf("create default: %v", err)
+	}
+	if m.Mode != resource.ModeExec {
+		t.Fatalf("default mode = %q, want exec", m.Mode)
+	}
+
+	// explicit image mode passes through
+	if _, err := h.orch.Create(ctx, CreateOpts{Name: "m-img", Mode: resource.ModeImage}); err != nil {
+		t.Fatalf("create image-mode: %v", err)
+	}
+
+	// unknown mode: refused loudly
+	if _, err := h.orch.Create(ctx, CreateOpts{Name: "m-bad", Mode: "daemon"}); err == nil {
+		t.Fatal("unknown mode must be refused, not silently mapped")
+	}
+}

@@ -10,6 +10,7 @@ var toolSchemas = map[string]*jsonschema.Schema{
 	"container_create": obj(
 		entry("name", str(), "container name — the asset address"),
 		entry("image", str(), "image name; use container_images to list"),
+		entry("mode", str(), "body PID-1: 'exec' (default — durable carrier, agent execs attach to it) or 'image' (the image's own CMD/ENTRYPOINT runs as the body — declarative services from a Dockerfile)"),
 		entry("tags", mapS(), "label map"),
 	),
 	"container_remove": obj(

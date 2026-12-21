@@ -65,6 +65,7 @@ func (s *Server) toolContainerCreate(ctx context.Context, args json.RawMessage) 
 	meta, err := s.deps.Orch.Create(ctx, CreateOpts{
 		Name:  name,
 		Image: argStr(args, "image"),
+		Mode:  argStr(args, "mode"),
 		Tags:  argTags(args),
 	})
 	if err != nil {
@@ -73,6 +74,7 @@ func (s *Server) toolContainerCreate(ctx context.Context, args json.RawMessage) 
 	return map[string]any{
 		"id": meta.ID, "status": meta.Status, "backend": meta.Backend,
 		"workdir": s.deps.Orch.WorkdirFor(name),
+		"mode":    meta.Mode,
 		"_events": s.piggyback(ctx),
 	}, nil
 }

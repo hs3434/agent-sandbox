@@ -78,14 +78,30 @@ type Meta struct {
 	Owner        string // task/session that created it
 	CreatedAt    time.Time
 	Image        string // exec_env: the image this body was created from (spec)
+	Mode         string // exec_env: body PID-1 mode ("exec" carrier / "image" CMD)
 }
 
 // ExecEnvSpec is the create-time specification for an exec_env resource.
 // Specs are immutable: changing a spec means rebuild (immutable
 // infrastructure, design-spec-v3 §3.1).
 type ExecEnvSpec struct {
-	Image        string
+	Image string
+	// Mode picks the body's PID-1:
+	//   "" / "exec"  — the platform's exec carrier (trap; sleep infinity &
+	//                  wait): a durable body the agent's execs attach
+	//                  around. The default: body/work separation.
+	//   "image"      — the image's own CMD/ENTRYPOINT: declarative services
+	//                  baked into a Dockerfile run AS the body (the image
+	//                  author decides what the body runs — a Dockerfile CMD
+	//                  overrides nothing).
+	Mode string
 	Capabilities []Capability
 	Limits       Limits
 	Tags         map[string]string
 }
+
+// ModeExec and ModeImage are the create-mode vocabulary (ExecEnvSpec.Mode).
+const (
+	ModeExec  = "exec"
+	ModeImage = "image"
+)

@@ -36,6 +36,7 @@ type OrchestratorFace interface {
 type CreateOpts struct {
 	Name  string
 	Image string
+	Mode  string // body PID-1: "" / "exec" carrier, or "image" (Dockerfile CMD)
 	Tags  map[string]string
 }
 
@@ -64,4 +65,5 @@ type ResourceMeta struct {
 	ID      string
 	Status  string
 	Backend string
+	Mode    string // body PID-1 mode ("exec" carrier / "image" CMD)
 }

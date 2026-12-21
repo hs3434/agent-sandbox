@@ -61,7 +61,7 @@ func scanInto(sc scanner) (*resource.Meta, error) {
 	if err := sc.Scan(&id, &typ, &m.Backend, &status, &tags, &m.Owner, &createdAt, &spec); err != nil {
 		return nil, err
 	}
-	m.Image = decodeSpecImage(spec)
+	m.Image, m.Mode = decodeSpec(spec)
 	m.ID = resource.ResourceID(id)
 	m.Type = resource.Type(typ)
 	m.Status = resource.Status(status)
@@ -73,30 +73,31 @@ func scanInto(sc scanner) (*resource.Meta, error) {
 }
 
 // encodeSpec persists the create-time spec (the DB is the record of what we
-// manage — image included).
+// manage — image + body mode included).
 func encodeSpec(m *resource.Meta) (string, error) {
 	if m.Image == "" {
 		return "", nil
 	}
-	b, err := json.Marshal(map[string]string{"image": m.Image})
+	b, err := json.Marshal(map[string]string{"image": m.Image, "mode": m.Mode})
 	if err != nil {
 		return "", err
 	}
 	return string(b), nil
 }
 
-// decodeSpecImage reads the image back out of the persisted spec.
-func decodeSpecImage(spec string) string {
+// decodeSpec reads the persisted spec back (image + body mode).
+func decodeSpec(spec string) (image, mode string) {
 	if spec == "" {
-		return ""
+		return "", ""
 	}
 	var s struct {
 		Image string `json:"image"`
+		Mode  string `json:"mode"`
 	}
 	if err := json.Unmarshal([]byte(spec), &s); err != nil {
-		return ""
+		return "", ""
 	}
-	return s.Image
+	return s.Image, s.Mode
 }
 
 // isUniqueViolation detects the driver's constraint error without importing

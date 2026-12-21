@@ -329,7 +329,11 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 type CreateOpts struct {
 	Name  string
 	Image string
-	Tags  map[string]string
+	// Mode picks the body's PID-1: "" / "exec" = the platform's exec
+	// carrier (default); "image" = the Dockerfile's CMD/ENTRYPOINT runs
+	// as the body (declarative service bodies).
+	Mode string
+	Tags map[string]string
 }
 
 // Create makes a body. Same-name conflict = the registry's identity rule
@@ -365,6 +369,17 @@ func (o *Orchestrator) Create(ctx context.Context, opts CreateOpts) (*resource.M
 	if image == "" {
 		image = DefaultImage
 	}
+	// body mode: "" normalizes to exec (the carrier). "image" means the
+	// Dockerfile's CMD/ENTRYPOINT runs as the body — anything else is a
+	// contract error, not a silent fallback (mode drives PID-1 identity:
+	// quietly giving the wrong body shape would mislead every later op).
+	mode := opts.Mode
+	if mode == "" {
+		mode = resource.ModeExec
+	}
+	if mode != resource.ModeExec && mode != resource.ModeImage {
+		return nil, fmt.Errorf("mode %q: want %q or %q", mode, resource.ModeExec, resource.ModeImage)
+	}
 	// self-healing evidence (AD-021): a surviving workdir means this create
 	// revives a working scene — the invariant's side effect, more truthful
 	// than any registry tombstone
@@ -374,7 +389,7 @@ func (o *Orchestrator) Create(ctx context.Context, opts CreateOpts) (*resource.M
 		revived = true
 	}
 
-	spec := resource.ExecEnvSpec{Image: image, Tags: opts.Tags}
+	spec := resource.ExecEnvSpec{Image: image, Mode: mode, Tags: opts.Tags}
 	start := time.Now()
 
 	// write-ahead intent: the registry row lands BEFORE the container does.
@@ -389,7 +404,7 @@ func (o *Orchestrator) Create(ctx context.Context, opts CreateOpts) (*resource.M
 		intent := &resource.Meta{
 			ID: id, Type: resource.TypeExecEnv, Backend: o.backendName(),
 			Status: resource.StatusCreated, Tags: opts.Tags, Image: image,
-			CreatedAt: time.Now(),
+			Mode: mode, CreatedAt: time.Now(),
 		}
 		if err := o.store.PutResource(intent); err != nil {
 			return nil, err
@@ -410,6 +425,7 @@ func (o *Orchestrator) Create(ctx context.Context, opts CreateOpts) (*resource.M
 	meta.ID = id
 	meta.Tags = opts.Tags
 	meta.Image = image
+	meta.Mode = mode
 	if err := o.store.UpdateStatus(id, resource.StatusRunning); err != nil {
 		return nil, err
 	}
