@@ -359,18 +359,32 @@ func (s *Server) toolEvents(ctx context.Context, args json.RawMessage) (any, err
 	if s.deps.Audit == nil {
 		return nil, s.backendUnavailable()
 	}
-	evs, err := s.deps.Audit.Query(audit.Query{Tenant: s.deps.Tenant, Limit: 200})
+	// cursor mode: after_seq delivers the events since the caller's last
+	// read (piggyback semantics). No cursor → TAIL: the newest window, not
+	// the genesis log (found live 2026-12-21: ORDER BY rowid LIMIT N served
+	// the oldest rows forever once the production ledger grew — fresh
+	// body_died notices were invisible behind days of shell_exec noise).
+	after := int64(argInt(args, "after_seq"))
+	q := audit.Query{Tenant: s.deps.Tenant, Limit: 200, AfterSeq: after}
+	if after <= 0 {
+		q.AfterSeq = 0
+		q.Tail = true
+	}
+	evs, err := s.deps.Audit.Query(q)
 	if err != nil {
 		return nil, err
 	}
-	next := int64(0)
 	out := make([]map[string]any, 0, len(evs))
 	for _, e := range evs {
 		out = append(out, map[string]any{
-			"seq": next, "ts": e.Timestamp.Unix(), "action": e.Action,
+			"seq": e.Seq, "ts": e.Timestamp.Unix(), "action": e.Action,
 			"resource_id": string(e.ResourceID), "outcome": e.Outcome,
 			"detail": e.Detail,
 		})
+	}
+	next := int64(0)
+	if n := len(evs); n > 0 {
+		next = evs[n-1].Seq // real storage cursor (feed it back as after_seq)
 	}
 	return map[string]any{"events": out, "cursor": next}, nil
 }

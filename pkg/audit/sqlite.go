@@ -138,9 +138,28 @@ func (s *SQLiteSink) Query(q Query) ([]Event, error) {
 	}
 	args = append(args, q.Limit)
 
-	rows, err := s.db.Query(
-		`SELECT rowid, id, ts, tenant, subject, resource_id, action, outcome, duration_ms, detail, secret_fp
-		 FROM events WHERE `+joinAnd(where)+` ORDER BY rowid LIMIT ?`, args...)
+	order := "ASC" // chronological by default (AfterSeq consumers rely on it)
+	inner := `SELECT rowid, id, ts, tenant, subject, resource_id, action, outcome, duration_ms, detail, secret_fp
+		 FROM events WHERE ` + joinAnd(where)
+	if q.Tail {
+		// newest window (§4.3 honesty): an agent calling events with no
+		// cursor wants NOW, not the genesis log — the production ledger
+		// outgrew 200 rows within days and the oldest-window answer hid
+		// every fresh event, including out-of-band body_died notices.
+		// Wrap the DESC window and re-ascending outside so callers still
+		// read oldest→newest within the window.
+		order = "DESC"
+		inner = `SELECT * FROM (` + inner + ` ORDER BY rowid ` + order + ` LIMIT ?)`
+		rows, err := s.db.Query(inner+` ORDER BY rowid ASC`, args...)
+		return s.scanEvents(rows, err)
+	}
+
+	rows, err := s.db.Query(inner+` ORDER BY rowid `+order+` LIMIT ?`, args...)
+	return s.scanEvents(rows, err)
+}
+
+// scanEvents materializes query rows (shared by chronological and tail paths).
+func (s *SQLiteSink) scanEvents(rows *sql.Rows, err error) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}

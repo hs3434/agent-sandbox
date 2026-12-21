@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hs3434/agent-sandbox/pkg/resource"
 )
 
 func newSink(t *testing.T) *SQLiteSink {
@@ -105,5 +107,56 @@ func TestPruneRetention(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].ID != "new" {
 		t.Fatalf("post-prune events = %+v — the fresh row must survive", got)
+	}
+}
+
+// TestQueryTailPinsNewestWindow pins the events-tool fix (found live
+// 2026-12-21): a no-cursor query on a grown ledger used to serve the
+// OLDEST Limit rows forever — fresh events (a body_died notice, no less)
+// were invisible behind the genesis log. Tail=true must return the newest
+// window, still ordered oldest→newest within the window, with real Seqs.
+func TestQueryTailPinsNewestWindow(t *testing.T) {
+	s := newSink(t)
+	for i := 0; i < 30; i++ {
+		e := Event{
+			Timestamp: time.Now(), Tenant: "local",
+			ResourceID: resource.ResourceID("local:exec_env:dev"), Action: "shell_exec",
+			Outcome: OutcomeOK,
+		}
+		if err := s.Append(e); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	fresh := Event{
+		Timestamp: time.Now(), Tenant: "local",
+		ResourceID: "local:exec_env:dev", Action: "body_died", Outcome: Outcome("error"),
+	}
+	if err := s.Append(fresh); err != nil {
+		t.Fatalf("append fresh: %v", err)
+	}
+
+	got, err := s.Query(Query{Tenant: "local", Limit: 10, Tail: true})
+	if err != nil {
+		t.Fatalf("tail query: %v", err)
+	}
+	if len(got) != 10 {
+		t.Fatalf("tail len = %d, want 10", len(got))
+	}
+	// newest event must be IN the window (it used to be buried at row 31)
+	last := got[len(got)-1]
+	if last.Action != "body_died" {
+		t.Fatalf("tail window ends with %q — fresh event not in the newest window", last.Action)
+	}
+	// oldest→newest order preserved within the window
+	if last.Seq <= got[0].Seq {
+		t.Fatalf("tail window not ascending: %d → %d", got[0].Seq, last.Seq)
+	}
+	// cursor progression: after_seq past the window gets only newer rows
+	got2, err := s.Query(Query{Tenant: "local", Limit: 10, AfterSeq: got[0].Seq})
+	if err != nil {
+		t.Fatalf("after_seq query: %v", err)
+	}
+	if len(got2) == 0 || got2[0].Seq != got[1].Seq {
+		t.Fatalf("after_seq continuation broken: first=%v want seq %d", got2[0].Action, got[1].Seq)
 	}
 }

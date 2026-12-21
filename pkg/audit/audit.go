@@ -80,4 +80,5 @@ type Query struct {
 	Until      time.Time
 	Limit      int
 	AfterSeq   int64 // rowid cursor: deliver only events after this seq (piggyback dedup)
+	Tail       bool  // no cursor → take the LAST Limit events (newest window), not the first
 }
