@@ -1,7 +1,7 @@
 # Design Spec v3 — Agent 操作现实的支点（原"Sandbox 平台"）
 
 > 状态：v3.30 — 2026-11-25，**P0 施工基线**
-> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）
+> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）
 > 依据：云厂商资源管理哲学（AWS/Azure/GCP/阿里云/腾讯云收敛）+ Agent 执行场景分析
 > 核心哲学：
 > 1. **第一性 = 赋能操作**：给 AI 身体（执行环境）和手（操作原语），让 AI 像人一样操作现实
@@ -432,10 +432,11 @@ workdir = f(work_home, env_name)      —— 名字即地址
 - **同名 create = 同一工作现场**：容器实例可生可灭，目录随名字永续——恢复不是动作，
   是命名系统的副作用
 - remove 默认保留目录（purge 才删）——名字是资产的地址，不是实例的属性
-- **三角色同 inode**：Agent（容器内 /workspace）、sandboxd、daemon（宿主机
-  work_home/<name>）各用自己的名字指同一份文件——容器路径⇄宿主机路径的双向翻译
-  仅对 bind-mount 成立（overlay 无稳定翻译）——**workdir 是容器世界与宿主机世界
-  之间唯一的确定桥**，container_build 的路径校验（§7.4）由此而来
+- **三角色同 inode**：Agent（容器内 /workspace）、sandboxd（daemon 本地视图，
+  volume 挂载点 work_home/<name>）、daemon（宿主视图 work_home_host/<name>）
+  各用自己的名字指同一份文件——bind-mount 是唯一保证三视图同 inode 的机制
+  （overlay 无稳定翻译）——**workdir 是容器世界与宿主机世界之间唯一的确定桥**；
+  container_build 的路径校验（§7.4）由此而来
 - 跨节点约束（P2）：docker volume 本机绑定；多节点时 workdir 后端换网络卷，P0 单机无此问题
 
 两轴恢复矩阵（v3.19 语义更新）：
@@ -518,8 +519,8 @@ container_build 产物，§7.3"标准镜像由 Dockerfile 版本管"由此有了
 ```
 container_build(tag, {dockerfile?="Dockerfile"})
   路径解析：dockerfile 相对默认 env 的 workdir
-  约束：解析结果 ⊆ workdir —— 物理事实（daemon 只见 bind-mount，
-        overlay 无稳定路径翻译），非任意限制
+  约束：解析结果 ⊆ workdir —— 物理事实（上下文从目标容器拉取，
+        workdir 之外的路径无容器内真值），非任意限制
   拒绝 inline content —— Dockerfile 必须是 workdir 里的文件（可审计）
   产物：该 env 的新标准镜像 → 下次同名重建的新基线
   错误：bad_path / dockerfile_missing / build_failed（附 daemon 输出尾部）
@@ -528,9 +529,12 @@ container_build(tag, {dockerfile?="Dockerfile"})
 **声明式自愈闭环**：`file_write(Dockerfile) → container_build(tag) → remove + 同名
 create(image=tag)`——改声明、造基线、拆重搭，三步换新身体不丢工作。
 
-**实现注记（容器化部署）**：Agent 给容器路径（/workspace/...），平台换算宿主路径
-（work_home/<name>/...）喂 daemon——换算函数仅对 bind-mount 成立（§7.0 不变量）；
-sandboxd 自身容器化部署时依赖 work_home 双路径（§13）。
+**实现注记（v3.33 修订——单引擎，无路径换算）**：构建上下文从目标容器经
+CopyFromContainer 拉取（tar 流去掉 workspace/ 前缀喂 daemon），Dockerfile 在
+workdir 的存在性检查走目标 exec——daemon 从不需要宿主路径上的任何 os.* 视角。
+（v3.19 原设计的"平台换算宿主路径喂 daemon"已废除：换算函数只对"sandboxd 能
+直接看见宿主文件系统"的裸机形态成立，容器化部署（§13.1）中它指向 daemon 容器
+自己的 overlay——生产实锤的 written=true/durable=true 假阳性即源于此。）
 
 ## 8. 配置子系统（P1 起逐步引入）
 
@@ -628,7 +632,7 @@ class Backend(ABC):
 | **sudo 提权** | ✅ 管道模式 | `echo PW \| sudo -S`（§4.0.1）——非交互，不依赖 PTY 答 prompt（Python 版也从未解决它） |
 | **连接自愈（ControlMaster 语义 + 往返探测）** | ✅ 直接抄 + 加固 | Python 版 ControlMaster 三件套（见 §10.0.1）；Go 加固：往返探测防僵尸 master——比 Python 版的 `-O check` 多一步诚实 |
 | async=true | ❌ 报错"unsupported, use companion (P1)" | 进程账本/收尸是架构缺口（无伴生无内核收尸），非代码量问题 |
-| container_build | ❌ P1 伴生 | 需 daemon 可见宿主路径 + 构建流式回传——瘦模式只有 shell 透传，等终态 |
+| container_build | ❌ P1 伴生 | 需 daemon 的构建流式回传——瘦模式只有 shell 透传，等终态 |
 | 进程账本/断线五层 | ❌ | 架构债，必须等终态 |
 
 **搬运原则：代码债便宜就还（孤立函数，伴生来了直接删）；架构债必须等终态**
@@ -735,25 +739,40 @@ Agent 体验：从"不断尝试开新 powershell 试错"变为"status 瞥一眼 
 
 入口认证（门锁，见 §9）：stdio/unix socket = 本机天然门禁；HTTP = static token（sandbox.yaml）。多租户认证 P2。
 
-### 13.1 work_home 双路径（容器化部署硬约束，v3.19）
+### 13.1 work_home 双视图（容器化部署硬约束，v3.19 立；v3.33 改语义）
 
-sandboxd 自身可能跑在容器里（经 socket/HTTP 对接 daemon）——此时"宿主机路径"
-对 sandboxd 不可见，但 container_build 需要 daemon 可读的宿主路径。解法 = 显式双路径：
+sandboxd 自身可能跑在容器里（经 socket/HTTP 对接 daemon）——同一份 work_home
+在两个进程视野里路径不同。**v3.33 语义修订（单引擎 + 双视图）**：两个路径是
+*同一份数据的两个视图*，按消费者分工，任何一方都不做跨视图文件操作：
 
 ```yaml
 storage:
   work_home: /work_home                    # sandboxd 视角（volume 挂载点）
 docker:
-  work_home_host: /srv/agent-sandbox/work_home   # 宿主机视角（daemon 用）
+  work_home_host: /srv/agent-sandbox/work_home   # docker daemon 视角（宿主）
   network: "agent-sandbox"                 # env 互联：容器名 DNS（见下）
 ```
 
-- 不变量全式：`env_name → sandboxd 路径 storage.work_home/<name>`（文件操作用），
-  `env_name → 宿主路径 docker.work_home_host/<name>`（daemon build 用）——
+- **路径分工（v3.33 钉死）**：
+  - `storage.work_home`（sandboxd 本地视图）——sandboxd 进程的**全部** os.*
+    操作：workdir mkdir、purge RemoveAll、.outputs 捕获读写、revive 探测、
+    capture sweep、state/audit 存储
+  - `docker.work_home_host`（docker 宿主视图）——**仅**作为 bind-mount source
+    字符串喂给 docker API，无任何 os.* 流量
+  - `WorkdirFor` 展示（工具响应告诉 Agent 文件在哪）用宿主视图——运维者在
+    docker 宿主上找得到那些字节；Agent 视角永远是容器内 /workspace
+- 不变量全式：`env_name → sandboxd 路径 storage.work_home/<name>`（本地操作），
+  `env_name → 宿主路径 docker.work_home_host/<name>`（bind source）——
   两路径同一 inode（部署时 volume 绑定保证）
+- **v3.19 原语义（"sandboxd 直读直写宿主路径"，D-09/D-10 双轨）已废除**：
+  容器化部署中宿主路径对 sandboxd 不可见——直写落到 daemon 容器自己的
+  overlay（written=true durable=true 假阳性，目标容器什么都没看到；purge 与
+  capture 同理静默失效），生产实锤。文件操作只走 exec/协议（单引擎），路径
+  归一化在 Go 侧完成（containerAbsPath → /workspace/...，exec WorkingDir 钉死），
+  不依赖 exec 继承 cwd
 - **启动 fail-fast 校验**：检测到容器内部署 + work_home_host 缺失 → 拒绝启动
   （配置错误拦在所有工作之前）；可选自检：inspect 自身 Mounts 与声明比对
-- 裸机部署：两路径合一，配置无感
+- 裸机部署：两视图合一（HostWorkHome 缺省回落 WorkHome），配置无感
 
 ### 13.2 DNS 网络（env 互联，v3.19——继承 sandbox-mcp auto_network）
 
@@ -1655,3 +1674,57 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   化）、iptables 注入场景需 root netns（环境无权限，L2 状态机单测覆盖）、
   windows companion 矩阵钉 thin
 - 日期: 2026-11-26
+
+### AD-037: windows 收口——回环 TCP + Job Object（v3.32，补录）
+
+- 状态: Accepted
+- 背景: 修订头 v3.32 声明过本条但正文漏落档（文档债，2026-12-21 补录）。
+  windows 真机（win-build）实战暴露两个平台缺口：unix socket + `nc -U` 桥在
+  Windows 无着落（OpenSSH `-W` 端点仅 TCP、nc 非标配），子进程树失控
+  （Windows 无进程组语义）
+- 决策: ① 传输 = 回环 TCP 监听 + 内核自动分配端口 + 原生 `ssh -W` 桥——
+  监听 127.0.0.1（不对局域网暴露）、端口随连接生命周期（无监听残留）、
+  nc 依赖全平台移除；② 进程模型 = Windows Job Object（kill-tree 语义对齐
+  POSIX 进程组）+ Git Bash sh 包装（windows shells 无 POSIX 语义）；③
+  windows/amd64 进 goreleaser 矩阵；④ 连带修复：数字 JSON-RPC id 被拒的
+  协议挂死（D-31/D-32）
+- 影响: CHANGELOG 2026-11-27 条目为其实录；windows 真机部署链（schtasks
+  自启 + conn.json pid kill 换版 + 桥断诚实断连）2026-12-08 落地（D-42/43/44）
+- 日期: 2026-11-27（正文补录 2026-12-21）
+
+### AD-038: 单引擎双视图——宿主直写轨道废除（v3.33）
+
+- 状态: Accepted
+- 背景: v3.19 立的 work_home 双路径（D-09/D-10）隐含"sandboxd 可以拿宿主路径
+  直接 os.*"的假设。生产容器化部署实锤两处假阳性：① 宿主直写快路径把
+  written=true durable=true 写进 overlay，目标容器经 exec cat 看不到——
+  文件系统真相劈成两半，只有 shell_exec 泄露天机；② `Remove(purge)` 与
+  `.outputs` 捕获走宿主路径，daemon 容器自己的 overlay 里静默失效（purge
+  后宿主 workdir 纹丝不动）。打补丁（路径翻译）= 把"两路径同一 inode"从
+  部署约定升级成对部署方式的新增要求，裸机/不同 compose 写法仍会错
+- 备选方案:
+  - 修路径翻译（hostPath → volume 挂载点）: 拒绝 — 翻译依赖"sandboxd 看得见
+    宿主文件系统"这个恰好为真的部署巧合；且翻译函数就是当年的 bug 源头
+  - 宿主路径再挂进 daemon 容器（同路径挂载）: 拒绝 — 把隐式巧合变成显式
+    部署要求，换个 compose 写法就复发，无机制保证
+  - 单引擎 + 双视图: 采纳 — 容器命名空间是文件唯一真相，exec/协议是唯一
+    手段；两个 work_home 路径降格为"同一份数据的两个视图"，按消费者分工，
+    互不越界
+- 决策: ① file_read/file_write/file_patch 全走 exec（base64 桥、同目录
+  temp+mv、UTF-8 归一化）——任何路径同一行为，D-09/D-10 双轨废除；②
+  file_search/file_list 走目标 exec（`find -prune` + `grep -HnE` +
+  `stat -c %Y`，busybox/GNU 双验证，输出形制与 companion walker 一致）；
+  ③ container_build 上下文经 CopyFromContainer 从目标拉取（stripTarPrefix
+  剥 workspace/ 前缀），Dockerfile 存在性检查走 exec；④ §13.1 改语义为
+  双视图：storage.work_home = sandboxd 全部 os.*（mkdir/purge/捕获/探测），
+  work_home_host = bind source 字符串（docker API 专用，零 os.*），
+  WorkdirFor 展示用宿主视图（运维者在宿主找得到字节）；⑤ 删除
+  hostPath/underWorkspace/contextSize/tarDir；⑥ 路径归一化 Go 侧完成
+  （相对 → /workspace 绝对，exec WorkingDir 钉死——不赌 exec 继承 cwd）
+- 影响: ① `container.Options{WorkHome, HostWorkHome}` / `orchestrator.Deps
+  {WorkHome, WorkHomeHost}` 字段语义钉死（注释 + 回归测试
+  TestDualPathWorkHome / TestWorkdirForUsesHostView）；② §7.0/§7.4/§13.1
+  改写；③ CI 根因顺带修复：rootful docker（GitHub runner）bind 内 root
+  属主目录令 t.TempDir 清理失败——测试侧宿主预建目录（c09f285/fac6d94）；
+  ④ 生产 purge 首次真除（my_data workdir 遗留化石已清）
+- 日期: 2026-12-21

@@ -65,6 +65,9 @@ daemon 的全部世界来自这份声明（配置零工具面——机器是资�
 ```yaml
 storage:
   work_home: /srv/sandboxd            # 必填：状态/审计/工作目录的根
+# docker:
+#   work_home_host: /srv/sandboxd     # 仅容器化部署：docker 宿主视角（bind source
+#                                     # 专用——sandboxd 不对宿主路径做任何文件操作）
 
 machines:                              # 可选：ssh 轴机器（docker 轴无需声明）
   win-build:
