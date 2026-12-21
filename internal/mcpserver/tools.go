@@ -112,11 +112,18 @@ func (s *Server) toolContainerBuild(ctx context.Context, args json.RawMessage) (
 	if tag == "" {
 		return nil, fmt.Errorf("tag is required (explicit tags prevent collision)")
 	}
-	// explicit id first, explicit name second, default env last (same
-	// shadowing fix as toolContainerRemove)
+	// explicit id → explicit name → explicit machine → default env last
+	// (same shadowing fix as toolContainerRemove; machine joins the family
+	// because every other per-env tool accepts it — build silently
+	// ignoring it sent the build to the default env, caught live when a
+	// machine-scoped build answered "build source carrier: no such
+	// container" while rb existed)
 	env := argStr(args, "id")
 	if env == "" {
 		env = argStr(args, "name")
+	}
+	if env == "" {
+		env = argStr(args, "machine")
 	}
 	if env == "" {
 		env = s.resolveID("")

@@ -21,6 +21,8 @@ var toolSchemas = map[string]*jsonschema.Schema{
 	"container_build": obj(
 		entry("tag", str(), "explicit image tag — prevents collision"),
 		entry("dockerfile", str(), "workdir-relative Dockerfile path"),
+		entry("machine", str(), "env to build from (workdir = build context); default env if omitted"),
+		entry("id", str(), "env id (same as machine)"),
 		"tag",
 	),
 	"container_images": obj(),
