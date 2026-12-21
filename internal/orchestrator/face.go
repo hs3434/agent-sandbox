@@ -904,9 +904,17 @@ func (o *Orchestrator) Inspect(ctx context.Context, id string) (map[string]any, 
 	return out, nil
 }
 
-// WorkdirFor exposes the invariant (tool responses tell the agent where files live).
+// WorkdirFor exposes the invariant (tool responses tell the agent where files
+// live). The display uses the host view (§13.1): the agent's paths are names
+// inside /workspace, and operators inspecting the docker host see the same
+// bytes at this path — in a containerized daemon the daemon-local mountpoint
+// would point into the daemon's own namespace, not the shared volume.
 func (o *Orchestrator) WorkdirFor(name string) string {
-	return filepath.Join(o.workHome, name)
+	host := o.workHomeHost
+	if host == "" {
+		host = o.workHome
+	}
+	return filepath.Join(host, name)
 }
 
 // PathDurable is the D-11 honesty flag: docker axis — durable iff the path

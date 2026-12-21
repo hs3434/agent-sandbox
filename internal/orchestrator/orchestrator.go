@@ -35,14 +35,21 @@ type lifecycleOps interface {
 
 // Deps wires the orchestrator (composition happens in cmd/sandboxd, I3).
 type Deps struct {
-	Store       *store.Store
-	Audit       *audit.Bus
-	Backend     lifecycleOps
-	Backends    map[string]any // named machines (ssh) — target selectors, AD-026
-	WorkHome    string
-	Tenant      string
-	ExecTimeout time.Duration            // user-configurable (I6 layer 1)
-	ImageLister func() ([]string, error) // docker images (container_images tool)
+	Store    *store.Store
+	Audit    *audit.Bus
+	Backend  lifecycleOps
+	Backends map[string]any // named machines (ssh) — target selectors, AD-026
+	// WorkHome is the daemon-local view: every os.* operation the
+	// orchestrator performs (revive probe, capture sweep, capture read)
+	// happens here (§13.1).
+	WorkHome string
+	// WorkHomeHost is the host view of the same tree, used solely for
+	// WorkdirFor display (tool responses tell the agent where files live
+	// from the docker-host perspective). Empty = WorkHome (bare metal).
+	WorkHomeHost string
+	Tenant       string
+	ExecTimeout  time.Duration            // user-configurable (I6 layer 1)
+	ImageLister  func() ([]string, error) // docker images (container_images tool)
 	// CaptureRetentionHours bounds the docker-axis capture sweep (task
 	// 472d263d, D-38). 0 = 24h default; negative already rejected at
 	// config.Validate.
@@ -72,6 +79,7 @@ type Orchestrator struct {
 	backend        lifecycleOps
 	backends       map[string]any // machine name -> backend (ssh machines)
 	workHome       string
+	workHomeHost   string // host view, WorkdirFor display only (§13.1)
 	tenant         string
 	locks          *resource.Orchestrator
 	defaultEnvName string                                                   // follow-style default (dwelling ops switch)
@@ -108,6 +116,7 @@ func New(deps Deps) (*Orchestrator, error) {
 		backend:       deps.Backend,
 		backends:      deps.Backends,
 		workHome:      deps.WorkHome,
+		workHomeHost:  deps.WorkHomeHost,
 		tenant:        deps.Tenant,
 		locks:         resource.NewOrchestrator(),
 		execTimeout:   timeout,

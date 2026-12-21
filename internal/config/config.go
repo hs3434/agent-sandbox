@@ -18,7 +18,7 @@ type Storage struct {
 
 // Docker groups docker-specific deployment settings (§13 dual-path + DNS).
 type Docker struct {
-	WorkHomeHost  string `yaml:"work_home_host"` // daemon-side host path
+	WorkHomeHost  string `yaml:"work_home_host"` // docker daemon's host view — bind-mount source ONLY, no os.* traffic
 	Network       string `yaml:"network"`        // user-defined bridge (container-name DNS)
 	Containerized bool   `yaml:"containerized"`  // sandboxd itself runs in a container
 }
@@ -146,7 +146,8 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// HostWorkHome returns the daemon-side view (bare metal: same as storage).
+// HostWorkHome returns the docker daemon's host view of the work home
+// (bind-mount source only — §13.1; bare metal: same as storage).
 func (c *Config) HostWorkHome() string {
 	if c.Docker.WorkHomeHost != "" {
 		return c.Docker.WorkHomeHost

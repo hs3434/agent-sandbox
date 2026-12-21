@@ -62,12 +62,14 @@ func main() {
 	bus := audit.NewBus(sink)
 
 	// docker backend (default route)
-	// dual-path (§13.1): the daemon must see the host path when sandboxd
-	// itself runs containerized
+	// dual-path (§13.1): WorkHome is the daemon's own view (all local file
+	// ops travel through the volume mount); HostWorkHome is the docker
+	// daemon's host view, used only as bind-mount source.
 	dockerBe, err := container.Open(container.Options{
-		WorkHome: cfg.HostWorkHome(),
-		Network:  cfg.Docker.Network,
-		Tenant:   "default",
+		WorkHome:     cfg.Storage.WorkHome,
+		HostWorkHome: cfg.HostWorkHome(),
+		Network:      cfg.Docker.Network,
+		Tenant:       "default",
 	})
 	if err != nil {
 		// docker-optional daemon (2026-12-17): a containerized daemon with
@@ -155,7 +157,8 @@ func main() {
 		Audit:                 bus,
 		Backend:               dockerBackendOrNone(dockerBe),
 		Backends:              namedBackendsAsAny(),
-		WorkHome:              cfg.HostWorkHome(),
+		WorkHome:              cfg.Storage.WorkHome,
+		WorkHomeHost:          cfg.HostWorkHome(),
 		Tenant:                "default",
 		ExecTimeout:           cfg.ResolveExecTimeout(),
 		CaptureRetentionHours: cfg.ResolveCaptureRetention(),

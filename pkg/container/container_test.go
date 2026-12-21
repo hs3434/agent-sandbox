@@ -218,6 +218,58 @@ func TestFileSearchExec(t *testing.T) {
 	}
 }
 
+// TestDualPathWorkHome pins the §13.1 field ownership: with distinct
+// daemon-local and docker-host views of the same volume, every os.* the
+// backend performs lands in the local view, and the bind source handed to
+// the docker API comes from the host view.
+func TestDualPathWorkHome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("pipeline test (requires docker daemon)")
+	}
+	dir := t.TempDir()
+	local := filepath.Join(dir, "mount", "work") // daemon's own namespace
+	host := filepath.Join(dir, "host", "work")   // docker daemon's view (differs!)
+	b, err := Open(Options{WorkHome: local, HostWorkHome: host})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { b.Close() })
+	ctx := context.Background()
+	meta, err := b.Create(ctx, "t-dual-1", spec("t-dual-1"))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	defer b.Remove(ctx, meta.ID, true)
+
+	// os.* mkdir went to the LOCAL view
+	if _, err := os.Stat(filepath.Join(local, "t-dual-1")); err != nil {
+		t.Fatalf("workdir not in local view: %v", err)
+	}
+
+	// WriteFile travels via exec into /workspace — it must materialize in
+	// the HOST view (where the bind source actually points)
+	if err := b.WriteFile(ctx, meta.ID, "note.txt", "dual"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(host, "t-dual-1", "note.txt"))
+	if err != nil || string(data) != "dual" {
+		t.Fatalf("write not visible in host view: %v", err)
+	}
+
+	// capture plane stays local
+	if out := b.outputPath("h1"); !strings.HasPrefix(out, filepath.Join(local, ".outputs")) {
+		t.Fatalf("outputPath = %q, want under local view", out)
+	}
+
+	// purge removes the LOCAL view workdir (travels through the volume)
+	if err := b.Remove(ctx, meta.ID, true); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(local, "t-dual-1")); !os.IsNotExist(err) {
+		t.Fatalf("purge did not remove local workdir: %v", err)
+	}
+}
+
 func TestContainerBuildAndRecreate(t *testing.T) {
 	b := newBackend(t)
 	ctx := context.Background()

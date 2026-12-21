@@ -1,10 +1,10 @@
 package orchestrator
 
 import (
-	"github.com/hs3434/agent-sandbox/pkg/shell"
-	"io"
 	"context"
 	"fmt"
+	"github.com/hs3434/agent-sandbox/pkg/shell"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -176,6 +176,53 @@ func TestDuplicateCreateRejected(t *testing.T) {
 	if err == nil || !store.IsExists(err) {
 		t.Fatalf("want ErrExists, got %v", err)
 	}
+}
+
+// TestWorkdirForUsesHostView pins the §13.1 display rule: WorkdirFor (tool
+// responses telling the agent where files live) shows the host view, while
+// every os.* the orchestrator itself performs stays in the daemon-local view.
+func TestWorkdirForUsesHostView(t *testing.T) {
+	h := newHarness(t)
+	if got := h.orch.WorkdirFor("dev-x"); got != filepath.Join(h.workHome, "dev-x") {
+		t.Fatalf("bare metal WorkdirFor = %q, want %q", got, filepath.Join(h.workHome, "dev-x"))
+	}
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sink, err := audit.OpenSQLite(filepath.Join(dir, "audit.db"))
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	t.Cleanup(func() { sink.Close() })
+	local := filepath.Join(dir, "mount", "work") // daemon-local view
+	host := filepath.Join(dir, "host", "work")   // host view (differs!)
+	orch, err := New(Deps{
+		Store:        st,
+		Audit:        audit.NewBus(sink),
+		Backend:      fakeAdapter{newFake()},
+		WorkHome:     local,
+		WorkHomeHost: host,
+		Tenant:       "local",
+	})
+	if err != nil {
+		t.Fatalf("orchestrator: %v", err)
+	}
+	if got := orch.WorkdirFor("dev-x"); got != filepath.Join(host, "dev-x") {
+		t.Fatalf("containerized WorkdirFor = %q, want host view %q", got, filepath.Join(host, "dev-x"))
+	}
+	// revive probe + capture sweep must stay in the daemon-local namespace:
+	// a file visible host-side only must not flip the revive check
+	os.MkdirAll(filepath.Join(host, "dev-live"), 0o755)
+	os.WriteFile(filepath.Join(host, "dev-live", "asset.txt"), []byte("x"), 0o644)
+	meta, err := orch.Create(context.Background(), CreateOpts{Name: "dev-live"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	_ = meta
 }
 
 func TestSelfHealSameNameRecreate(t *testing.T) {

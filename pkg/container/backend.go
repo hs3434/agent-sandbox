@@ -63,15 +63,24 @@ type Handle struct {
 
 // Options configures the docker backend.
 type Options struct {
-	WorkHome string // host path; workdir = WorkHome/<name> (invariant)
-	Network  string // optional user-defined bridge (DNS network, §13.2)
-	Tenant   string // resource identity tenant (default: "local")
+	// WorkHome is the daemon's own view of the work home: every local
+	// filesystem operation (workdir mkdir, purge RemoveAll, .outputs
+	// capture) happens here — in a containerized daemon this is the path
+	// the volume is mounted at (§13.1).
+	WorkHome string // workdir = WorkHome/<name> (invariant)
+	// HostWorkHome is the docker daemon's host view of the same work home:
+	// used solely as the bind-mount source string handed to the docker API.
+	// Empty = WorkHome (bare-metal deployment, one namespace).
+	HostWorkHome string
+	Network      string // optional user-defined bridge (DNS network, §13.2)
+	Tenant       string // resource identity tenant (default: "local")
 }
 
 // Backend is the docker data-plane implementation.
 type Backend struct {
 	cli          *client.Client
-	workHome     string
+	workHome     string // daemon-local view: all os.* traffic
+	hostWorkHome string // docker-API view: bind sources only
 	tenant       string
 	network      string
 	onHandleDead func(handleID string, terminal string)
@@ -99,7 +108,11 @@ func Open(opts Options) (*Backend, error) {
 	if tenant == "" {
 		tenant = "local"
 	}
-	return &Backend{cli: cli, workHome: opts.WorkHome, network: opts.Network, tenant: tenant}, nil
+	hostWorkHome := opts.HostWorkHome
+	if hostWorkHome == "" {
+		hostWorkHome = opts.WorkHome
+	}
+	return &Backend{cli: cli, workHome: opts.WorkHome, hostWorkHome: hostWorkHome, network: opts.Network, tenant: tenant}, nil
 }
 
 func (b *Backend) Close() error { return b.cli.Close() }
@@ -131,6 +144,9 @@ func (b *Backend) Create(ctx context.Context, name string, spec resource.ExecEnv
 			return nil, err
 		}
 	}
+	// The workdir is created in the daemon-local namespace (it travels to
+	// the docker host through the volume mount); the bind source handed to
+	// the docker API is the daemon's host view of the same directory (§13.1).
 	wd := workdirFor(b.workHome, name)
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		return nil, fmt.Errorf("workdir mkdir: %w", err)
@@ -146,7 +162,7 @@ func (b *Backend) Create(ctx context.Context, name string, spec resource.ExecEnv
 		Tty:        false,
 	}
 	hostCfg := &container.HostConfig{
-		Binds: []string{wd + ":" + WorkdirInContainer},
+		Binds: []string{workdirFor(b.hostWorkHome, name) + ":" + WorkdirInContainer},
 	}
 	if b.network != "" {
 		hostCfg.NetworkMode = container.NetworkMode(b.network)
@@ -276,6 +292,8 @@ func (b *Backend) Remove(ctx context.Context, id resource.ResourceID, purge bool
 		return fmt.Errorf("container remove: %w", err)
 	}
 	if purge {
+		// daemon-local namespace: the RemoveAll travels through the volume
+		// mount, so it reaches the same bytes the docker host sees (§13.1)
 		return os.RemoveAll(workdirFor(b.workHome, name))
 	}
 	return nil
