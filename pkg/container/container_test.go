@@ -235,6 +235,13 @@ func TestDualPathWorkHome(t *testing.T) {
 	}
 	t.Cleanup(func() { b.Close() })
 	ctx := context.Background()
+	// pre-create the host-view workdir as the test user: a rootful docker
+	// daemon (CI) would otherwise auto-create the missing bind source as
+	// root, and t.TempDir cleanup could not empty a root-owned directory
+	// (same failure class TestFileSearchExec guards against).
+	if err := os.MkdirAll(filepath.Join(host, "t-dual-1"), 0o755); err != nil {
+		t.Fatalf("mkdir host workdir: %v", err)
+	}
 	meta, err := b.Create(ctx, "t-dual-1", spec("t-dual-1"))
 	if err != nil {
 		t.Fatalf("create: %v", err)
