@@ -143,7 +143,6 @@ func TestEncodingLayerWindows(t *testing.T) {
 	}
 }
 
-
 func TestCapabilitiesHonest(t *testing.T) {
 	b := newRemote(t)
 	// thin mode: shell+files only — no async, no build, no snapshots

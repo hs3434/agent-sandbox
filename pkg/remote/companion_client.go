@@ -51,7 +51,7 @@ type CompanionClient struct {
 	eventsOnce sync.Once
 	stopEvents chan struct{}
 
-	captureRetentionHours int // D-38 sweep window, delivered via handshake (R3-1)
+	captureRetentionHours int    // D-38 sweep window, delivered via handshake (R3-1)
 	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
 
 	pendingMu sync.Mutex
