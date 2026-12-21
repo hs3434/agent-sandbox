@@ -108,7 +108,9 @@ type stateBackend struct {
 	state string // "running" / "exited" / "missing"
 }
 
-func (s *stateBackend) ContainerState(_ context.Context, _ resource.ResourceID) string { return s.state }
+func (s *stateBackend) ContainerState(_ context.Context, _ resource.ResourceID) string {
+	return s.state
+}
 
 // TestStatusReconcilesOutOfBandDeath pins the §4.3 honesty rule found live
 // 2026-12-21: `docker kill` (or OOM, or a host reboot) never announces
@@ -192,5 +194,56 @@ func TestStatusAcceptsRunningTruth(t *testing.T) {
 	m, _ := h.st.GetByName("local", resource.TypeExecEnv, "loop")
 	if m.Status != resource.StatusRunning {
 		t.Fatalf("healthy body status rewritten to %q", m.Status)
+	}
+}
+
+// logsBackend adds the Logs face to a fakeBackend with scripted output —
+// the inspect-tail path reads PID-1 console through this.
+type logsBackend struct {
+	*fakeBackend
+	logText string
+}
+
+func (l *logsBackend) Logs(_ context.Context, _ resource.ResourceID, tail int) (string, error) {
+	lines := []string{"line-1", "line-2", "line-3", "line-4"}
+	if tail > 0 && tail < len(lines) {
+		lines = lines[len(lines)-tail:]
+	}
+	out := ""
+	for _, ln := range lines {
+		out += ln + "\n"
+	}
+	return out, nil
+}
+
+// TestInspectLogTail pins the observation half of the death story:
+// body_died tells the agent THAT the body died; Inspect(tail=N) answers
+// WHY with the PID-1 console tail. tail=0 stays log-free (shallow
+// inspect is the cheap default); tail>0 includes the logs key.
+func TestInspectLogTail(t *testing.T) {
+	h := newHarness(t)
+	lb := &logsBackend{fakeBackend: h.fb, logText: ""}
+	h.orch.backends["loop"] = lb
+	if _, err := h.orch.Create(context.Background(), CreateOpts{Name: "loop"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// tail=0: no logs key (shallow default — no surprise cost)
+	ins, err := h.orch.Inspect(context.Background(), "loop", 0)
+	if err != nil {
+		t.Fatalf("inspect shallow: %v", err)
+	}
+	if _, has := ins["logs"]; has {
+		t.Fatal("tail=0 must not include logs")
+	}
+
+	// tail=2: last two lines only
+	ins, err = h.orch.Inspect(context.Background(), "loop", 2)
+	if err != nil {
+		t.Fatalf("inspect tail: %v", err)
+	}
+	logs, ok := ins["logs"].(string)
+	if !ok || logs != "line-3\nline-4\n" {
+		t.Fatalf("tail=2 logs = %q, want last two lines", logs)
 	}
 }

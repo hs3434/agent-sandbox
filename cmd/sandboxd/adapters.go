@@ -497,8 +497,8 @@ func (a orchestratorFaceAdapter) Status(ctx context.Context) (map[string]any, er
 	return a.o.Status(ctx)
 }
 
-func (a orchestratorFaceAdapter) Inspect(ctx context.Context, id string) (map[string]any, error) {
-	return a.o.Inspect(ctx, id)
+func (a orchestratorFaceAdapter) Inspect(ctx context.Context, id string, tailLines int) (map[string]any, error) {
+	return a.o.Inspect(ctx, id, tailLines)
 }
 
 func (a orchestratorFaceAdapter) WorkdirFor(name string) string {

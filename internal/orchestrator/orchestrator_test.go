@@ -488,7 +488,7 @@ func TestInspectIsTheDeepView(t *testing.T) {
 	if _, err := h.orch.Create(ctx, CreateOpts{Name: "deep-1", Image: "alpine:3"}); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	ins, err := h.orch.Inspect(ctx, "deep-1")
+	ins, err := h.orch.Inspect(ctx, "deep-1", 0)
 	if err != nil {
 		t.Fatalf("inspect: %v", err)
 	}

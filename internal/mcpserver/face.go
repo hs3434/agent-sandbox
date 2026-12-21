@@ -27,7 +27,7 @@ type OrchestratorFace interface {
 	PathDurable(machine, path string) bool
 	HandleState(handleID string) (map[string]any, error)
 	Status(ctx context.Context) (map[string]any, error)
-	Inspect(ctx context.Context, id string) (map[string]any, error)
+	Inspect(ctx context.Context, id string, tailLines int) (map[string]any, error)
 	WorkdirFor(name string) string
 }
 

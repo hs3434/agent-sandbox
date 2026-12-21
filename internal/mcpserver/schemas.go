@@ -88,6 +88,7 @@ var toolSchemas = map[string]*jsonschema.Schema{
 	"resource_inspect": obj(
 		entry("id", str(), "resource id"),
 		entry("name", str(), "name resolves to id"),
+		entry("tail", intS(), "optional: include the last N lines of the body's console output (PID-1 logs — the WHY half of body_died); max 500"),
 	),
 	"state_get": obj(),
 	"state_put": obj(

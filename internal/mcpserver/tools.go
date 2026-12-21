@@ -394,7 +394,9 @@ func (s *Server) toolInspect(ctx context.Context, args json.RawMessage) (any, er
 		return nil, s.backendUnavailable()
 	}
 	// explicit id first, explicit name second, default env last (same
-	// shadowing fix as toolContainerRemove)
+	// shadowing fix as toolContainerRemove). tail > 0 adds the PID-1
+	// console tail — the WHY half of the death story (body_died says that,
+	// the log tail says why). Capped: logs are for triage, not bulk export.
 	id := argStr(args, "id")
 	if id == "" {
 		id = argStr(args, "name")
@@ -405,7 +407,14 @@ func (s *Server) toolInspect(ctx context.Context, args json.RawMessage) (any, er
 	if id == "" {
 		return nil, fmt.Errorf("no env exists — container_create first, or pass name/id")
 	}
-	return s.deps.Orch.Inspect(ctx, id)
+	tail := argInt(args, "tail")
+	if tail < 0 {
+		tail = 0
+	}
+	if tail > 500 {
+		tail = 500
+	}
+	return s.deps.Orch.Inspect(ctx, id, tail)
 }
 
 // ---- memory family (single doc, no keys — AD-012) ----

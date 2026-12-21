@@ -986,6 +986,29 @@ func (b *Backend) ContainerState(ctx context.Context, id resource.ResourceID) st
 	return "running"
 }
 
+// Logs returns the PID-1 console output (the container log driver's view)
+// for one body — the observation half of the death story: status says the
+// body died (body_died), inspect tail answers WHY. stdout/stderr are
+// demultiplexed via stdcopy into one stream; tail bounds the return to the
+// last N lines (0 = whole log, bounded by the driver).
+func (b *Backend) Logs(ctx context.Context, id resource.ResourceID, tail int) (string, error) {
+	name := b.containerName(id)
+	opts := container.LogsOptions{ShowStdout: true, ShowStderr: true}
+	if tail > 0 {
+		opts.Tail = fmt.Sprintf("%d", tail)
+	}
+	resp, err := b.cli.ContainerLogs(ctx, name, opts)
+	if err != nil {
+		return "", fmt.Errorf("logs %q: %w", name, err)
+	}
+	defer resp.Close()
+	var out bytes.Buffer
+	// TTY-less containers (everything this platform creates) multiplex
+	// stdout/stderr with frame headers — demux into one stream.
+	_, _ = stdcopy.StdCopy(&out, &out, resp)
+	return out.String(), nil
+}
+
 // ensureRunning guards file ops against stopped containers (D-22).
 func (b *Backend) ensureRunning(ctx context.Context, name string) error {
 	insp, err := b.cli.ContainerInspect(ctx, name)

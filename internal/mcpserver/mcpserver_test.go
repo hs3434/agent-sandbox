@@ -191,7 +191,7 @@ func (r *recordingOrch) HandleState(handleID string) (map[string]any, error) {
 func (r *recordingOrch) Status(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"default": "default-env"}, nil
 }
-func (r *recordingOrch) Inspect(ctx context.Context, id string) (map[string]any, error) {
+func (r *recordingOrch) Inspect(ctx context.Context, id string, tailLines int) (map[string]any, error) {
 	r.inspected = append(r.inspected, id)
 	return map[string]any{"id": id}, nil
 }

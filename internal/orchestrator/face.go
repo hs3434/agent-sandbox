@@ -901,7 +901,7 @@ func (o *Orchestrator) machineMode(name string) MachineMode {
 
 // Inspect is the deep single-resource view (§4.3): identity, provenance,
 // timing — everything status deliberately leaves out.
-func (o *Orchestrator) Inspect(ctx context.Context, id string) (map[string]any, error) {
+func (o *Orchestrator) Inspect(ctx context.Context, id string, tailLines int) (map[string]any, error) {
 	rid, err := o.ResolveID(id)
 	if err != nil {
 		return nil, err
@@ -931,6 +931,22 @@ func (o *Orchestrator) Inspect(ctx context.Context, id string) (map[string]any, 
 		if addr, err := nf.NetworkInfo(ctx, rid); err == nil {
 			out["network"] = map[string]any{
 				"name": addr.Network, "ip": addr.IP, "dns": addr.DNS,
+			}
+		}
+	}
+	// logs: the observation half of the death story — body_died tells the
+	// agent THAT the body died, the tail tells WHY (PID-1 console output).
+	// tailLines=0 skips the read entirely (shallow inspect stays cheap);
+	// ssh-axis rows have no container body (the machine adapter doesn't
+	// implement the face) → key omitted, honest absence.
+	if tailLines > 0 {
+		if lf, ok := o.backendFor(name).(interface {
+			Logs(ctx context.Context, id resource.ResourceID, tail int) (string, error)
+		}); ok {
+			if logs, err := lf.Logs(ctx, rid, tailLines); err == nil {
+				out["logs"] = logs
+			} else {
+				out["logs_error"] = err.Error()
 			}
 		}
 	}
