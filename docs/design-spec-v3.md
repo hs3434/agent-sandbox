@@ -1,7 +1,7 @@
 # Design Spec v3 — Agent 操作现实的支点（原"Sandbox 平台"）
 
 > 状态：v3.30 — 2026-11-25，**P0 施工基线**
-> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）
+> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）；v3.33 裁定：shell_exec 无隐式默认会话（smp-parity 有意豁免，持久状态 = 显式 shell_new + shell_id，description 携带 recipe）（AD-039）
 > 依据：云厂商资源管理哲学（AWS/Azure/GCP/阿里云/腾讯云收敛）+ Agent 执行场景分析
 > 核心哲学：
 > 1. **第一性 = 赋能操作**：给 AI 身体（执行环境）和手（操作原语），让 AI 像人一样操作现实
@@ -284,10 +284,14 @@ Agent 操作指引（Windows 机器）：
 - **唤醒降级链不失忆**：容器丢失走重建时，状态文档在平台侧 SQLite 键值存续——
   身体可以换，记忆不丢（比 v3.5 的 workdir 方案更早可用：先有感觉，再有身体）
 
-### 4.2 shell_exec 双模式（v3.19 终态）
+### 4.2 shell_exec 双模式（v3.19 终态；v3.33 补默认会话裁定）
 
 **阻塞模式（async=false，默认）**：发命令、等到底、拿结果。
 - shell_id 有 = 会话内跑（复用 cd/venv）；无 = 一次性 shell
+- **无隐式默认会话（v3.33 裁定，AD-039）**：不带 shell_id 的调用永远是一次性
+  exec——与 Python 前作（sandbox-mcp 隐式 per-machine 默认会话）**刻意不齐**。
+  持久状态的 recipe 是显式的：先 `shell_new`，之后每次调用带 `shell_id`
+  （`cd` / `source venv` 的状态留在会话里）。description 携带此指引
 - timeout 默认 60s；到点 = 杀进程组 → 返回 `{exit_reason:"timeout", 部分输出}`
   （确定性事实，不挂死；想跑更久 = async，语义自洽）
 - 返回 `{exit_code, output(合并流，上限截断留尾), duration}`
@@ -1727,4 +1731,35 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   改写；③ CI 根因顺带修复：rootful docker（GitHub runner）bind 内 root
   属主目录令 t.TempDir 清理失败——测试侧宿主预建目录（c09f285/fac6d94）；
   ④ 生产 purge 首次真除（my_data workdir 遗留化石已清）
+- 日期: 2026-12-21
+
+### AD-039: shell_exec 无隐式默认会话——smp-parity 有意豁免（v3.33）
+
+- 状态: Accepted
+- 背景: Python 前作 sandbox-mcp 的 shell_exec 在无 shell_id 时路由到
+  per-machine 隐式默认会话（get_or_create_default）——cd/venv 状态默认持久。
+  Go 版每次调用是一次性 exec，持久状态须显式 shell_new + 逐次带 shell_id
+  （样板税）。对照基准（2026-12-18）确认两版单次往返同为 ~1.5ms，性能不
+  构成差异理由，属纯语义分歧，需裁定
+- 备选方案:
+  - 完全 smp-parity（隐式默认会话默认生效）: 拒绝 — 三项代价对所有现存部署
+    默认生效：① 会话 busy 拒绝（一次性 exec 可并发，会话同时只跑一条——
+    并发 shell_exec 的现有客户端行为会静默改变）；② 输出交错（后台任务
+    打印混入后续返回；一次性 exec 密封）；③ 超时语义漂移（exec 超时 =
+    杀进程树的确定性终态；会话超时 = 不等了但进程仍挂着）——与 v3.19
+    "shell_exec 双模式"刻意分开的语义冲突
+  - 配置声明式 opt-in（default_session 开关）: 拒绝（暂不立项）— 保有两个
+    默认语义 = 每个行为差异都要双轨测试与文档，两个部署形态的 Agent 教材
+    互不通用；当下无真实消费者提出需求（AD-004：代码跟随需求）
+  - 调用参数式（session="default"）: 拒绝 — 省的样板税有限（每次仍多一参），
+    schema 面反增
+  - 保持现状 + description 指引: 采纳 — 行为不动，样板税用一段 description
+    兑掉
+- 决策: ① shell_exec 无 shell_id 永远一次性 exec，无隐式默认会话；②
+  description 写明持久状态 recipe（"要持久状态先 shell_new，之后每次带
+  shell_id；cd/source 的状态留在会话里"）；③ async=true 语义不动（本来就是
+  "自包含命令"契约）；④ 若未来出现真实的隐式会话消费者（LLM 客户端反复
+  忘带 shell_id 且显式 recipe 无法纠正），再按 AD-004 评估 opt-in 开关
+- 影响: §4.2 补裁定段落；shell_exec description 更新（tools.go 注册处）；
+  无代码行为变化
 - 日期: 2026-12-21

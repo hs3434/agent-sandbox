@@ -95,7 +95,7 @@ func (s *Server) build() {
 	add("container_images", "List locally available images (selection basis for container_create/container_build). No args.")
 
 	// —— shell family ——
-	add("shell_exec", "Execute a command. Blocking by default (returns exit_code/output; timeout 60s kills the process tree — deterministic). async=true: returns {handle_id,pgid} immediately, output goes where your command redirects it; needs a self-contained command (no shell_id). shell_id: run inside an existing session (reuse cd/venv). machine: target a declared machine. Stdin-needing programs (sudo): pipe first — echo 'PW' | sudo -S cmd; multi-command: echo 'PW' | sudo -S -v && sudo cmd. Args: cmd (required), shell_id, machine, timeout_seconds, async.")
+	add("shell_exec", "Execute a command. Blocking by default (returns exit_code/output; timeout 60s kills the process tree — deterministic). One-shot exec unless you pass shell_id: state does NOT persist between shell-less calls (cd, source, exports are forgotten). For a persistent session (reused cwd/venv), call shell_new first, then pass its shell_id on every call. async=true: returns {handle_id,pgid} immediately, output goes where your command redirects it; needs a self-contained command (no shell_id). machine: target a declared machine. Stdin-needing programs (sudo): pipe first — echo 'PW' | sudo -S cmd; multi-command: echo 'PW' | sudo -S -v && sudo cmd. Args: cmd (required), shell_id, machine, timeout_seconds, async.")
 	add("shell_new", "Open an additional shell session on a machine/env (reuse cd/venv state). Args: machine (optional), purpose (optional label).")
 	add("shell_remove", "Terminate and remove a shell session (any state). Args: shell_id (required).")
 
