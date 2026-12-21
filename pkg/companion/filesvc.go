@@ -56,10 +56,40 @@ func isBinary(data []byte) bool {
 	return false
 }
 
+// resolveHomeRel anchors relative paths to the target user's home instead
+// of the server process's working directory. The cwd is whatever the
+// launcher happened to use — schtasks tasks default to C:\Windows\System32,
+// so a bare "note.txt" used to materialize temp files in a directory the
+// serving user cannot write (Access denied errors that looked like a
+// permissions bug but were a resolution bug). The home anchor matches the
+// container axis's containerAbsPath (/workspace) ruling: relative file
+// paths have ONE stable base per backend, never a deployment accident.
+// Set once at boot, read-only afterwards — no locking needed.
+var fileBase = "." // boot-wired by main() (SetFileBase); "." keeps tests honest
+
+// SetFileBase wires the relative-path anchor (boot-time, main only).
+func SetFileBase(dir string) {
+	if dir != "" {
+		fileBase = dir
+	}
+}
+
+func resolveHomeRel(path string) string {
+	if path == "" || filepath.IsAbs(path) ||
+		strings.HasPrefix(path, `\\`) { // UNC stays absolute
+		return filepath.Clean(path)
+	}
+	// windows drive letters are checked by filepath.IsAbs; git-bash style
+	// "/c/..." is NOT a windows abs path — leave it alone (it fails at the
+	// OS layer with an honest error, which beats guessing)
+	return filepath.Join(fileBase, path)
+}
+
 // FileRead loads a whole file, enforces the cap, sniffs binary, decodes
 // text (the four-tier normalize ladder lives in pkg/file; over the wire we
 // return base64 so encoding survives the transport).
 func FileRead(path string) (b64 string, durable bool, err error) {
+	path = resolveHomeRel(path)
 	fi, err := os.Stat(path)
 	if err != nil {
 		return "", false, fmt.Errorf("stat %s: %w", path, err)
@@ -84,6 +114,7 @@ func FileRead(path string) (b64 string, durable bool, err error) {
 // invariant pkg/file's AtomicWrite established, re-done locally because the
 // companion binary is its own composition root).
 func FileWrite(path, b64Content string) (durable bool, err error) {
+	path = resolveHomeRel(path)
 	data, err := base64.StdEncoding.DecodeString(b64Content)
 	if err != nil {
 		return false, fmt.Errorf("content decode: %w", err)
@@ -130,6 +161,7 @@ func FilePatch(path, oldS, newS string, all bool) (int, error) {
 	if oldS == "" {
 		return 0, fmt.Errorf("old_string is required")
 	}
+	path = resolveHomeRel(path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
@@ -161,7 +193,7 @@ func FilePatch(path, oldS, newS string, all bool) (int, error) {
 const SearchCeiling = 300 * time.Second
 
 func FileSearch(root, pattern, fileGlob string, limit int) (string, string, error) {
-	return fileSearchCeiled(context.Background(), root, pattern, fileGlob, limit)
+	return fileSearchCeiled(context.Background(), resolveHomeRel(root), pattern, fileGlob, limit)
 }
 
 // walker tuning knobs (all internal — the protocol clamps limit, the

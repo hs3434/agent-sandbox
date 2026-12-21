@@ -125,6 +125,12 @@ func main() {
 
 	// supervisor: disk-backed table + reaper loop (T8); events piggyback
 	// the death callback (no extra goroutine per handle — D-06 shape)
+	// relative file paths anchor to the target user's home (NOT the
+	// process cwd — schtasks launches in System32, and a relative
+	// file_write used to materialize temp files there and die with
+	// Access denied; one stable base per backend, container axis pins
+	// /workspace the same way)
+	companion.SetFileBase(*home)
 	tableDir := filepath.Join(companion.Dir(*home), "procs")
 	procsDir = tableDir // capture plane lands out-<handleID>.log here too
 	var errSup error

@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,4 +124,47 @@ func TestBuiltinSearchJunctionLoop(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("walker recursed into the symlink loop (junction guard missing)")
 	}
+}
+
+// TestResolveHomeRel pins the relative-path anchor (the System32 lesson):
+// bare names, ./ prefixes, and nested relatives all join the wired base;
+// absolute and UNC paths pass through untouched; the anchor is boot-set
+// once (SetFileBase) and never consulted from the process cwd.
+func TestResolveHomeRel(t *testing.T) {
+	base := t.TempDir() // real dir: the FileWrite/FileRead leg below must exist
+	orig := fileBase
+	t.Cleanup(func() { fileBase = orig })
+	SetFileBase(base)
+
+	cases := []struct{ in, want string }{
+		{"note.txt", filepath.Join(base, "note.txt")},
+		{"./note.txt", filepath.Join(base, "note.txt")},
+		{"sub/dir/file.md", filepath.Join(base, "sub", "dir", "file.md")},
+		{"/abs/path.txt", "/abs/path.txt"},
+		{".", base},
+		{`\\server\share\f.txt`, `\\server\share\f.txt`},
+	}
+	for _, c := range cases {
+		if got := resolveHomeRel(c.in); got != c.want {
+			t.Errorf("resolveHomeRel(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+
+	// end-to-end: FileWrite with a bare name lands under the base, and
+	// FileRead finds it by the same bare name
+	if _, err := FileWrite("svc-rel.txt", base64.StdEncoding.EncodeToString([]byte("anchored"))); err != nil {
+		t.Fatalf("FileWrite relative: %v", err)
+	}
+	b64, durable, err := FileRead("svc-rel.txt")
+	if err != nil || !durable {
+		t.Fatalf("FileRead relative: %v durable=%v", err, durable)
+	}
+	if dec, derr := base64.StdEncoding.DecodeString(b64); derr != nil || string(dec) != "anchored" {
+		t.Fatalf("roundtrip = %q err=%v", dec, derr)
+	}
+	absWrote := filepath.Join(base, "svc-rel.txt")
+	if data, rerr := os.ReadFile(absWrote); rerr != nil || string(data) != "anchored" {
+		t.Fatalf("file not anchored under base: %v", rerr)
+	}
+	os.Remove(absWrote)
 }
