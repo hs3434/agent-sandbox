@@ -81,9 +81,16 @@ func (s *Server) toolContainerRemove(ctx context.Context, args json.RawMessage) 
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
 	}
-	id := s.resolveID(argStr(args, "id"))
+	// explicit id first, explicit name second, default env last — the
+	// resolveID(""):=default call previously ran FIRST and shadowed the
+	// name parameter entirely ({"name":"v1"} removed the default env —
+	// caught by the regression round's "resource \"win\" not found").
+	id := argStr(args, "id")
 	if id == "" {
 		id = argStr(args, "name")
+	}
+	if id == "" {
+		id = s.resolveID("")
 	}
 	if id == "" {
 		return nil, fmt.Errorf("no env exists — container_create first, or pass name/id")
@@ -103,9 +110,14 @@ func (s *Server) toolContainerBuild(ctx context.Context, args json.RawMessage) (
 	if tag == "" {
 		return nil, fmt.Errorf("tag is required (explicit tags prevent collision)")
 	}
-	env := s.resolveID(argStr(args, "id"))
+	// explicit id first, explicit name second, default env last (same
+	// shadowing fix as toolContainerRemove)
+	env := argStr(args, "id")
 	if env == "" {
 		env = argStr(args, "name")
+	}
+	if env == "" {
+		env = s.resolveID("")
 	}
 	if env == "" {
 		return nil, fmt.Errorf("no id given and no default env set")
@@ -367,9 +379,14 @@ func (s *Server) toolInspect(ctx context.Context, args json.RawMessage) (any, er
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
 	}
-	id := s.resolveID(argStr(args, "id"))
+	// explicit id first, explicit name second, default env last (same
+	// shadowing fix as toolContainerRemove)
+	id := argStr(args, "id")
 	if id == "" {
 		id = argStr(args, "name")
+	}
+	if id == "" {
+		id = s.resolveID("")
 	}
 	if id == "" {
 		return nil, fmt.Errorf("no env exists — container_create first, or pass name/id")
