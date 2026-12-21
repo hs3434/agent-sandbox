@@ -970,6 +970,22 @@ func skipPruneClause(skip string) string {
 	return strings.Join(parts, " -o ")
 }
 
+// ContainerState reports the daemon's live truth for one body (§4.3 status
+// honesty): "running", "exited", or "missing" when docker has no such
+// container (带外 remove). The registry can lag reality — docker kill, OOM,
+// host reboots never announce themselves — so status reconciles against
+// this before speaking.
+func (b *Backend) ContainerState(ctx context.Context, id resource.ResourceID) string {
+	insp, err := b.cli.ContainerInspect(ctx, b.containerName(id))
+	if err != nil {
+		return "missing"
+	}
+	if insp.State == nil || !insp.State.Running {
+		return "exited"
+	}
+	return "running"
+}
+
 // ensureRunning guards file ops against stopped containers (D-22).
 func (b *Backend) ensureRunning(ctx context.Context, name string) error {
 	insp, err := b.cli.ContainerInspect(ctx, name)

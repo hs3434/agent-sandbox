@@ -385,6 +385,31 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 	}
 	for _, m := range records {
 		name := lastSeg(string(m.ID))
+		// runtime truth reconciliation (§4.3: status must not lie — found
+		// live 2026-12-21: docker kill left the registry saying "running"
+		// forever, because out-of-band deaths never announce themselves).
+		// Only docker-axis rows carry a live container to probe; the ssh
+		// axis's registry rows route to the machine adapter (no body).
+		// NetworkInfo below already ContainerInspects each row, so the
+		// marginal cost of honesty is one extra inspect per row per poll.
+		if stater, ok := o.backendFor(name).(interface {
+			ContainerState(ctx context.Context, id resource.ResourceID) string
+		}); ok {
+			switch stater.ContainerState(ctx, m.ID) {
+			case "exited":
+				if m.Status == resource.StatusRunning {
+					_ = o.store.UpdateStatus(m.ID, resource.StatusStopped)
+					o.emit(m.ID, "error", "body_died", "out-of-band death observed (docker kill / OOM / host restart): registry running → stopped")
+				}
+				m.Status = resource.StatusStopped
+			case "missing":
+				if m.Status == resource.StatusRunning {
+					_ = o.store.UpdateStatus(m.ID, resource.StatusError)
+					o.emit(m.ID, "error", "body_died", "registry row without a daemon container (out-of-band remove): running → error")
+				}
+				m.Status = resource.StatusError
+			}
+		}
 		// shallow view (§4.3: status = 全景浅查, inspect = 单资源深查):
 		// only what an agent needs to act right now. Identity (id/tenant),
 		// backend label and creation time live in resource_inspect.

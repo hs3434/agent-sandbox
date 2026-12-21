@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hs3434/agent-sandbox/pkg/audit"
 	"github.com/hs3434/agent-sandbox/pkg/container"
 	"github.com/hs3434/agent-sandbox/pkg/resource"
 )
@@ -97,5 +98,99 @@ func TestExecAsyncLedgersHealthyHandle(t *testing.T) {
 	}
 	if row.PGID != 4321 {
 		t.Fatalf("pgid lost in write-ahead: %+v", row)
+	}
+}
+
+// stateBackend is a fakeBackend whose live-truth probe is scripted: the
+// status reconciler reads this instead of a real docker daemon.
+type stateBackend struct {
+	*fakeBackend
+	state string // "running" / "exited" / "missing"
+}
+
+func (s *stateBackend) ContainerState(_ context.Context, _ resource.ResourceID) string { return s.state }
+
+// TestStatusReconcilesOutOfBandDeath pins the §4.3 honesty rule found live
+// 2026-12-21: `docker kill` (or OOM, or a host reboot) never announces
+// itself, so the registry row kept saying "running" forever. Status must
+// probe daemon truth, correct the ledger, and say so in events.
+func TestStatusReconcilesOutOfBandDeath(t *testing.T) {
+	h := newHarness(t)
+	sb := &stateBackend{fakeBackend: h.fb, state: "running"}
+	h.orch.backends["loop"] = sb
+	if _, err := h.orch.Create(context.Background(), CreateOpts{Name: "loop"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// truth says the body died while nobody was looking
+	sb.state = "exited"
+	st, err := h.orch.Status(context.Background())
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if got := st["docker"].(map[string]any)["loop"].(map[string]any)["status"]; got != "stopped" {
+		t.Fatalf("status after out-of-band death = %q, want stopped (honest)", got)
+	}
+	// ledger corrected (not just display: the next status must agree)
+	m, err := h.st.GetByName("local", resource.TypeExecEnv, "loop")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if m.Status != resource.StatusStopped {
+		t.Fatalf("registry status = %q, want stopped", m.Status)
+	}
+	// death announced in the audit stream (the piggyback channel agents read)
+	rows, err := h.bus.Query(audit.Query{Limit: 50})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	found := false
+	for _, e := range rows {
+		if e.Action == "body_died" && e.ResourceID == m.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("body_died event not emitted")
+	}
+
+	// idempotence: second status must not re-fire the event
+	before, _ := h.bus.Query(audit.Query{Limit: 50})
+	if _, err := h.orch.Status(context.Background()); err != nil {
+		t.Fatalf("status 2: %v", err)
+	}
+	after, _ := h.bus.Query(audit.Query{Limit: 50})
+	if len(after) != len(before) {
+		t.Fatalf("event re-fired on second status: %d → %d", len(before), len(after))
+	}
+
+	// missing body (out-of-band remove) → error, same chain
+	sb.state = "missing"
+	st, _ = h.orch.Status(context.Background())
+	if got := st["docker"].(map[string]any)["loop"].(map[string]any)["status"]; got != "error" {
+		t.Fatalf("status after body loss = %q, want error", got)
+	}
+}
+
+// TestStatusAcceptsRunningTruth pins the no-false-alarm side: when daemon
+// truth agrees with the ledger, nothing is rewritten and nothing is emitted.
+func TestStatusAcceptsRunningTruth(t *testing.T) {
+	h := newHarness(t)
+	sb := &stateBackend{fakeBackend: h.fb, state: "running"}
+	h.orch.backends["loop"] = sb
+	if _, err := h.orch.Create(context.Background(), CreateOpts{Name: "loop"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	before, _ := h.bus.Query(audit.Query{Limit: 50})
+	if _, err := h.orch.Status(context.Background()); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	after, _ := h.bus.Query(audit.Query{Limit: 50})
+	if len(after) != len(before) {
+		t.Fatalf("false alarm emitted: %d → %d events", len(before), len(after))
+	}
+	m, _ := h.st.GetByName("local", resource.TypeExecEnv, "loop")
+	if m.Status != resource.StatusRunning {
+		t.Fatalf("healthy body status rewritten to %q", m.Status)
 	}
 }
