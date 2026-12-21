@@ -430,6 +430,14 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 		// renderer compares string constants and MachineMode is a distinct
 		// type (interface inequality would silently skip every case).
 		row["mode"] = string(o.machineMode(name))
+		// relative-file anchor disclosure (ssh axis twin of the docker
+		// workdir): the companion's ~/.sandboxd/work, ack-delivered at
+		// handshake. Omitted until the first handshake (honest absence).
+		if cw, ok := be.(interface{ CompanionWorkdir() string }); ok {
+			if wd := cw.CompanionWorkdir(); wd != "" {
+				row["workdir"] = wd
+			}
+		}
 		axis := "ssh"
 		if k, ok := be.(interface{ Axis() string }); ok {
 			axis = k.Axis()

@@ -52,6 +52,7 @@ type CompanionClient struct {
 	stopEvents chan struct{}
 
 	captureRetentionHours int // D-38 sweep window, delivered via handshake (R3-1)
+	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
 
 	pendingMu sync.Mutex
 	pending   map[string]chan callResult // request-id → reply slot (pump-read mode)
@@ -74,6 +75,14 @@ func (c *CompanionClient) SetCaptureRetentionHours(hours int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.captureRetentionHours = hours
+}
+
+// Workdir returns the companion's relative-path anchor (empty until the
+// first successful handshake).
+func (c *CompanionClient) Workdir() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.workdir
 }
 
 // State exposes the L2 vocabulary (§4.3 status reads this).
@@ -199,11 +208,18 @@ func (c *CompanionClient) dialConn(ctx context.Context, conn *companion.Conn) (n
 		var ack struct {
 			OK    bool   `json:"ok"`
 			Error string `json:"error"`
+			// Workdir is the companion's relative-path anchor
+			// (~/.sandboxd/work) — surfaced as the machine's workdir
+			// disclosure (status) without a probe round-trip.
+			Workdir string `json:"workdir"`
 		}
 		_ = json.Unmarshal(r.line, &ack)
 		if !ack.OK {
 			pc.Close()
 			return nil, nil, fmt.Errorf("handshake refused: %s", ack.Error)
+		}
+		if ack.Workdir != "" {
+			c.workdir = ack.Workdir
 		}
 		return pc, br, nil
 	case <-ackCtx.Done():

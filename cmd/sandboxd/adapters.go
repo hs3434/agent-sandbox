@@ -89,6 +89,16 @@ func (m *remoteMachine) CompanionChannel() (string, string) {
 	return m.cc.State(), m.cc.LastError()
 }
 
+// CompanionWorkdir exposes the companion's relative-path anchor
+// (~/.sandboxd/work) for the status workdir disclosure. Empty until the
+// first handshake — status omits the key then (honest absence, not a guess).
+func (m *remoteMachine) CompanionWorkdir() string {
+	if m.cc == nil {
+		return ""
+	}
+	return m.cc.Workdir()
+}
+
 // CompanionState is the mode-flip probe (face.go machineMode): "active"
 // only when a ping round-trip succeeds — never inferred from config.
 // Cached 5s: file ops would otherwise pay a full ping round-trip each; a

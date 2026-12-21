@@ -125,12 +125,14 @@ func main() {
 
 	// supervisor: disk-backed table + reaper loop (T8); events piggyback
 	// the death callback (no extra goroutine per handle — D-06 shape)
-	// relative file paths anchor to the target user's home (NOT the
-	// process cwd — schtasks launches in System32, and a relative
-	// file_write used to materialize temp files there and die with
-	// Access denied; one stable base per backend, container axis pins
-	// /workspace the same way)
-	companion.SetFileBase(*home)
+	// relative file paths anchor to the sandbox workspace root
+	// (~/sandboxd — visible, NOT the process cwd: schtasks launches in
+	// System32, and a relative file_write used to materialize temp files
+	// there and die with Access denied; the container axis pins /workspace
+	// the same way — one stable base per backend). Created lazily by the
+	// first relative write, not at boot: machines never touched by
+	// bare-name ops never grow the dir.
+	companion.SetFileBase(companion.WorkDir(*home))
 	tableDir := filepath.Join(companion.Dir(*home), "procs")
 	procsDir = tableDir // capture plane lands out-<handleID>.log here too
 	var errSup error
@@ -227,6 +229,9 @@ func serveConn(c net.Conn, token string) {
 	if err := json.NewEncoder(c).Encode(map[string]any{
 		"ok": true, "proto_version": companion.ProtoVersion,
 		"os": mustOS(), "arch": mustArch(), "owner_id": h.OwnerID,
+		// the relative-path anchor rides the ack: the daemon surfaces it
+		// as the machine's workdir disclosure (status) without a probe
+		"workdir": companion.FileBase(),
 	}); err != nil {
 		return
 	}

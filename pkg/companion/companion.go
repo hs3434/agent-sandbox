@@ -64,6 +64,31 @@ func (c *Conn) Endpoint() string {
 // caller's business — ssh paths arrive as ~/, local paths resolve here).
 func Dir(home string) string { return filepath.Join(home, DirName) }
 
+// WorkDirName is the remote workspace root under the user's home: the
+// stable anchor for RELATIVE file paths on the companion axis. The
+// container axis pins relatives to /workspace (containerAbsPath); this is
+// its ssh-axis twin — a dedicated, VISIBLE sandbox workspace.
+//
+// Two deliberate non-choices:
+//   - NOT dot-hidden: the workspace holds agent work products (user-facing
+//     content, not machinery — the machine owner granted the trust and
+//     should find the files; a dot prefix has no hidden semantics on
+//     Windows anyway, and `.sandboxd` would read as a sibling of the
+//     machinery dir `.sandboxd-server`, a confusing pair)
+//   - NOT inside `.sandboxd-server`: machinery cleanup (rm -rf the
+//     install/discovery root) must never take work products with it —
+//     the container axis's purge=false default ("the name is the address
+//     of an asset, not the instance's attribute") applied to the ssh axis
+//
+// The dir itself is created LAZILY on the first relative-path write
+// (FileWrite), so machines never touched by bare-name ops stay clean.
+// Owner namespacing is a platform-layer concern (open-source ownerID is
+// the "default" constant) — not pre-built (AD-004).
+const WorkDirName = "sandboxd"
+
+// WorkDir resolves the workspace root for a user home.
+func WorkDir(home string) string { return filepath.Join(home, WorkDirName) }
+
 // SocketPath is the owner-namespaced unix socket inside the discovery dir
 // (D-18: two owners on one machine get independent daemons — the socket
 // node itself is part of the isolation, not just the install dir).

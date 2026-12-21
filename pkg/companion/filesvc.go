@@ -56,13 +56,13 @@ func isBinary(data []byte) bool {
 	return false
 }
 
-// resolveHomeRel anchors relative paths to the target user's home instead
-// of the server process's working directory. The cwd is whatever the
+// resolveHomeRel anchors relative paths to the sandbox workspace root
+// (~/.sandboxd/work, set at boot). The server process cwd is whatever the
 // launcher happened to use — schtasks tasks default to C:\Windows\System32,
 // so a bare "note.txt" used to materialize temp files in a directory the
 // serving user cannot write (Access denied errors that looked like a
-// permissions bug but were a resolution bug). The home anchor matches the
-// container axis's containerAbsPath (/workspace) ruling: relative file
+// permissions bug but were a resolution bug). The workspace anchor matches
+// the container axis's containerAbsPath (/workspace) ruling: relative file
 // paths have ONE stable base per backend, never a deployment accident.
 // Set once at boot, read-only afterwards — no locking needed.
 var fileBase = "." // boot-wired by main() (SetFileBase); "." keeps tests honest
@@ -73,6 +73,9 @@ func SetFileBase(dir string) {
 		fileBase = dir
 	}
 }
+
+// FileBase returns the wired relative-path anchor (ack disclosure reads it).
+func FileBase() string { return fileBase }
 
 func resolveHomeRel(path string) string {
 	if path == "" || filepath.IsAbs(path) ||
@@ -115,6 +118,14 @@ func FileRead(path string) (b64 string, durable bool, err error) {
 // companion binary is its own composition root).
 func FileWrite(path, b64Content string) (durable bool, err error) {
 	path = resolveHomeRel(path)
+	// the workspace anchor may not exist yet (lazy creation — machines
+	// never touched by bare-name ops stay clean); CreateTemp fails on a
+	// missing dir, so the first relative write brings it up
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return false, fmt.Errorf("mkdir %s: %w", dir, err)
+		}
+	}
 	data, err := base64.StdEncoding.DecodeString(b64Content)
 	if err != nil {
 		return false, fmt.Errorf("content decode: %w", err)
