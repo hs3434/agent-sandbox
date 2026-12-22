@@ -100,7 +100,7 @@ func (s *Server) build() {
 	add("shell_remove", "Terminate and remove a shell session (any state). Args: shell_id (required).")
 
 	// —— file family (foraging type: never switches the default) ——
-	add("file_read", "Read a text file with line numbers and pagination. Args: path (required), machine (optional), offset (1-indexed), limit.")
+	add("file_read", "Read a text file (text only; binary refused). Line pagination: offset (1-indexed start, default 1), limit (max lines, default 500, max 2000) — returns content, offset, limit, total_lines, truncated, and a hint when more lines follow. Args: path (required), machine (optional), offset, limit.")
 	add("file_write", "Write a file (atomic temp+rename; content normalized to UTF-8 LF no BOM; advisory warning on sensitive paths like /etc/shadow or .env). Args: path (required), content (required), machine (optional).")
 	add("file_patch", "Find-and-replace in a file (exact match; replace_all optional). Args: path, old_string, new_string, replace_all, machine.")
 	add("file_search", "Search file contents (substring/regex) or list files by glob under a directory. Args: pattern (required), path (dir), search_type content|files, machine.")

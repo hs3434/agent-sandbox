@@ -54,8 +54,8 @@ var toolSchemas = map[string]*jsonschema.Schema{
 	"file_read": obj(
 		entry("path", str(), "file path (workdir-relative or container-namespace)"),
 		entry("machine", str(), "target machine"),
-		entry("offset", intS(), "1-indexed line to start from"),
-		entry("limit", intS(), "max lines"),
+		entry("offset", intS(), "1-indexed line to start from (default 1)"),
+		entry("limit", intS(), "max lines per page (default 500, max 2000)"),
 		"path",
 	),
 	"file_write": obj(

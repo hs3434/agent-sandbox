@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hs3434/agent-sandbox/pkg/audit"
@@ -145,6 +146,7 @@ func TestPiggybackDeliversEachEventOnce(t *testing.T) {
 type recordingOrch struct {
 	removed   []string
 	inspected []string
+	readText  string
 }
 
 func (r *recordingOrch) Create(ctx context.Context, opts CreateOpts) (*ResourceMeta, error) {
@@ -173,7 +175,7 @@ func (r *recordingOrch) AsyncKill(ctx context.Context, handleID string) (map[str
 	return map[string]any{}, nil
 }
 func (r *recordingOrch) FileRead(ctx context.Context, machine, path string) (string, error) {
-	return "", nil
+	return r.readText, nil
 }
 func (r *recordingOrch) FileWrite(ctx context.Context, machine, path, content string) error {
 	return nil
@@ -225,5 +227,79 @@ func TestRemoveNameNotShadowedByDefault(t *testing.T) {
 	}
 	if len(rec.removed) != 2 || rec.removed[1] != "default-env" {
 		t.Fatalf("Remove default-path got %v, want [v1 default-env]", rec.removed)
+	}
+}
+
+// TestFileReadPagination pins the offset/limit contract the schema has
+// promised since P0 (bddfee6) but the handler ignored: line pages are
+// 1-indexed, default 500 lines (max 2000), truncated pages carry a
+// next-offset hint, and a trailing newline survives only when the page
+// reaches the last line.
+func TestFileReadPagination(t *testing.T) {
+	rec := &recordingOrch{readText: "l1\nl2\nl3\nl4\nl5\n"}
+	srv := New(Deps{Orch: rec, DefaultEnv: "default-env"})
+	read := func(extra string) map[string]any {
+		t.Helper()
+		res, err := srv.callTool(t, "file_read", json.RawMessage(`{"path":"x.txt"`+extra+`}`))
+		if err != nil {
+			t.Fatalf("file_read: %v", err)
+		}
+		return res.(map[string]any)
+	}
+
+	// full read (no args): all 5 lines, trailing newline preserved
+	r := read("")
+	if r["content"] != "l1\nl2\nl3\nl4\nl5\n" || r["total_lines"] != 5 || r["truncated"] != false {
+		t.Fatalf("full read: %+v", r)
+	}
+	if r["offset"] != 1 || r["limit"] != 500 {
+		t.Fatalf("defaults: offset=%v limit=%v", r["offset"], r["limit"])
+	}
+
+	// page: offset=2 limit=2 → l2,l3 with a hint pointing at 4
+	r = read(`,"offset":2,"limit":2`)
+	if r["content"] != "l2\nl3" || r["truncated"] != true || r["total_lines"] != 5 {
+		t.Fatalf("page: %+v", r)
+	}
+	if hint, _ := r["hint"].(string); !strings.Contains(hint, "offset=4") {
+		t.Fatalf("hint = %q, want next offset 4", hint)
+	}
+
+	// last page runs to the end: trailing newline preserved, not truncated
+	r = read(`,"offset":5,"limit":2`)
+	if r["content"] != "l5\n" || r["truncated"] != false {
+		t.Fatalf("last page: %+v", r)
+	}
+	if _, has := r["hint"]; has {
+		t.Fatalf("unexpected hint on last page: %v", r["hint"])
+	}
+
+	// offset past EOF: empty content, explicit end-of-file hint
+	r = read(`,"offset":99`)
+	if r["content"] != "" || r["truncated"] != false {
+		t.Fatalf("past EOF: %+v", r)
+	}
+	if hint, _ := r["hint"].(string); !strings.Contains(hint, "total 5 lines") {
+		t.Fatalf("EOF hint = %q", hint)
+	}
+
+	// limit clamp: 99999 → 2000
+	r = read(`,"limit":99999`)
+	if r["limit"] != 2000 {
+		t.Fatalf("limit clamp: %v", r["limit"])
+	}
+
+	// no trailing newline: page doesn't invent one
+	rec.readText = "a\nb"
+	r = read(`,"limit":1`)
+	if r["content"] != "a" || r["truncated"] != true || r["total_lines"] != 2 {
+		t.Fatalf("no-trailing page: %+v", r)
+	}
+
+	// empty file
+	rec.readText = ""
+	r = read("")
+	if r["content"] != "" || r["total_lines"] != 0 {
+		t.Fatalf("empty: %+v", r)
 	}
 }

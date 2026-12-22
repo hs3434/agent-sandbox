@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/hs3434/agent-sandbox/pkg/audit"
 	"github.com/hs3434/agent-sandbox/pkg/file"
@@ -238,6 +239,49 @@ func (s *Server) toolAsyncKill(ctx context.Context, args json.RawMessage) (any, 
 
 // ---- file family (foraging) ----
 
+// readPage slices a normalized-LF text into a 1-indexed line page
+// (offset < 1 → 1; limit <= 0 → default 500, capped at 2000). total is
+// the file's line count; truncated says more lines follow. A trailing
+// newline is preserved only when the page runs to the last line.
+func readPage(text string, offset, limit int) (content string, effOffset, effLimit, total int, truncated bool, hint string) {
+	const defaultLimit, maxLimit = 500, 2000
+	if offset < 1 {
+		offset = 1
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	hadTrailing := strings.HasSuffix(text, "\n")
+	lines := []string{}
+	if text != "" {
+		lines = strings.Split(text, "\n")
+		if hadTrailing {
+			lines = lines[:len(lines)-1]
+		}
+	}
+	total = len(lines)
+	if offset > total {
+		return "", offset, limit, total, false, fmt.Sprintf("(End of file — total %d lines)", total)
+	}
+	end := offset - 1 + limit
+	if end > total {
+		end = total
+	}
+	page := lines[offset-1 : end]
+	content = strings.Join(page, "\n")
+	if hadTrailing && end == total {
+		content += "\n"
+	}
+	truncated = end < total
+	if truncated {
+		hint = fmt.Sprintf("Use offset=%d to continue reading (showing %d-%d of %d lines)", end+1, offset, end, total)
+	}
+	return content, offset, limit, total, truncated, hint
+}
+
 func (s *Server) toolFileRead(ctx context.Context, args json.RawMessage) (any, error) {
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
@@ -250,7 +294,17 @@ func (s *Server) toolFileRead(ctx context.Context, args json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": path, "content": text, "durable": s.deps.Orch.PathDurable(argStr(args, "machine"), path)}, nil
+	content, offset, limit, total, truncated, hint := readPage(text, argInt(args, "offset"), argInt(args, "limit"))
+	out := map[string]any{
+		"path": path, "content": content,
+		"offset": offset, "limit": limit,
+		"total_lines": total, "truncated": truncated,
+		"durable": s.deps.Orch.PathDurable(argStr(args, "machine"), path),
+	}
+	if hint != "" {
+		out["hint"] = hint
+	}
+	return out, nil
 }
 
 func (s *Server) toolFileWrite(ctx context.Context, args json.RawMessage) (any, error) {
