@@ -61,8 +61,7 @@ type CompanionClient struct {
 	captureRetentionHours int    // D-38 sweep window, delivered via handshake (R3-1)
 	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
 
-	unparked chan struct{} // Park→Unpark transition signal (events loop resumes)
-	unparkMu sync.Once     // closes unparked exactly once per Park() cycle
+	unparked chan struct{} // Park→Unpark signal for the CURRENT park cycle (nil = none). Park swaps in a fresh channel under mu and closes the old one after unlock; Unpark closes+nils it. Never double-closed: a channel is closed exactly once by whichever path moved it out.
 
 	pendingMu sync.Mutex
 	pending   map[string]chan callResult // request-id → reply slot (pump-read mode)
@@ -76,7 +75,7 @@ type callResult struct {
 
 // NewCompanionClient binds a client to one declared machine.
 func (b *Backend) NewCompanionClient(machine, ownerID string) *CompanionClient {
-	return &CompanionClient{backend: b, machine: machine, ownerID: ownerID, state: "disconnected", stopEvents: make(chan struct{}), unparked: make(chan struct{}), pending: map[string]chan callResult{}}
+	return &CompanionClient{backend: b, machine: machine, ownerID: ownerID, state: "disconnected", stopEvents: make(chan struct{}), pending: map[string]chan callResult{}}
 }
 
 // SetCaptureRetentionHours arms the handshake-delivered sweep window (D-38).
@@ -102,15 +101,23 @@ func (c *CompanionClient) Workdir() string {
 // touched: the server keeps running and its ledger rows keep accumulating —
 // the idle sweep only skips machines with running handles, and machine
 // reconnection re-adopts the running server (probe→adopt, D-44).
+// The unparked signal is a fresh channel per park cycle, allocated UNDER
+// c.mu (the first cut re-assigned a sync.Once in Park while Unpark's Do
+// raced it in another goroutine → close of closed channel panic, caught
+// live by machine_connect 2026-12-22).
 func (c *CompanionClient) Park() {
-	c.unparkMu = sync.Once{} // re-arm the signal for this park cycle
 	c.mu.Lock()
 	conn := c.conn
 	c.conn, c.br = nil, nil
 	c.parked = true
 	c.state = "parked"
 	c.lastErr = "parked: machine_disconnect / idle disconnect (AD-041)"
+	old := c.unparked
+	c.unparked = make(chan struct{}) // fresh cycle signal
 	c.mu.Unlock()
+	if old != nil {
+		close(old) // release any events-loop waiter stuck on the previous cycle
+	}
 	if conn != nil {
 		_ = conn.Close()
 	}
@@ -119,7 +126,8 @@ func (c *CompanionClient) Park() {
 
 // Unpark lifts the parked suspension (machine_connect path): the channel is
 // marked reconnecting and the next work op / probe dials again. Idempotent;
-// the events loop is nudged out of its park wait.
+// the events loop is nudged out of its park wait via the current cycle's
+// channel (closed under c.mu — no Once race).
 func (c *CompanionClient) Unpark() {
 	c.mu.Lock()
 	was := c.parked || c.state == "parked"
@@ -130,9 +138,11 @@ func (c *CompanionClient) Unpark() {
 	if was {
 		c.lastErr = "unparked by machine_connect"
 	}
+	sig := c.unparked
+	c.unparked = nil
 	c.mu.Unlock()
-	if was {
-		c.unparkMu.Do(func() { close(c.unparked) })
+	if sig != nil {
+		close(sig) // nudge the events loop (nil = already unparked/idempotent)
 	}
 }
 
@@ -383,23 +393,34 @@ func (c *CompanionClient) OnDead(fn func(handleID, terminal string)) {
 // EXPONENTIAL backoff (2s→…→60s cap; the "2s forever" loop used to be a
 // connection storm against a dead remote — a weak machine felt it).
 // Parked = no retries at all: the loop parks itself alongside the channel
-// and stays parked until Unpark resets the flag (machine_connect, AD-041) —
-// the ledger catches up on the next push or the next pull (D-21).
+// and stays parked until the current park cycle's unparked channel closes
+// (Unpark, machine_connect — AD-041) — the ledger catches up on the next
+// push or the next pull (D-21).
 func (c *CompanionClient) runEvents() {
 	backoff := 2 * time.Second
 	for {
 		c.mu.Lock()
-		if c.parked || c.state == "parked" {
-			c.mu.Unlock()
+		parked := c.parked || c.state == "parked"
+		sig := c.unparked
+		c.mu.Unlock()
+		if parked {
+			if sig == nil {
+				// no open park cycle (park/unpark raced): re-check next tick
+				select {
+				case <-c.stopEvents:
+					return
+				case <-time.After(time.Second):
+				}
+				continue
+			}
 			select {
 			case <-c.stopEvents:
 				return
-			case <-c.unparked:
+			case <-sig:
 				backoff = 2 * time.Second
 			}
 			continue
 		}
-		c.mu.Unlock()
 		c.deadMu.Lock()
 		fn := c.deadFn
 		c.deadMu.Unlock()
@@ -418,11 +439,14 @@ func (c *CompanionClient) runEvents() {
 				c.pumpEvents(ec, ebr, req.ID, fn)
 			}
 		}
+		c.mu.Lock()
+		sig = c.unparked
+		c.mu.Unlock()
 		select {
 		case <-time.After(backoff):
 		case <-c.stopEvents:
 			return
-		case <-c.unparked:
+		case <-sig:
 		}
 		if backoff < 60*time.Second {
 			backoff *= 2
