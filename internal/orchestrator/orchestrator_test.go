@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,13 +33,29 @@ func newFake() *fakeBackend {
 }
 
 // OpenSession (string form): lets the shell_new route reach the fake, so the
-// session-cap notice path is unit-testable without a loopback sshd.
+// session-cap notice path is unit-testable without a loopback sshd. The
+// pipes are non-blocking on purpose: stdin writes must never stall a Send
+// (a real ssh stdin accepts bytes into the pipe buffer), and stdout must
+// never EOF (an EOF would fire the death hook and terminate the session).
 func (f *fakeBackend) OpenSession(_ context.Context, _ string, _ string) (io.WriteCloser, io.Reader, func(), error) {
-	pr, pw := io.Pipe()
-	teardown := func() {
-		_ = pw.Close()
-	}
-	return pw, pr, teardown, nil
+	teardown := func() {}
+	return nopWriteCloser{}, blockingReader{c: make(chan struct{})}, teardown, nil
+}
+
+// nopWriteCloser accepts every write (io.Pipe with no reader would block
+// the session's Send forever — the fake must behave like a buffered stdin).
+type nopWriteCloser struct{}
+
+func (nopWriteCloser) Write(b []byte) (int, error) { return len(b), nil }
+func (nopWriteCloser) Close() error                { return nil }
+
+// blockingReader parks reads forever without EOF (drain goroutine stays
+// alive — no spurious death hook).
+type blockingReader struct{ c chan struct{} }
+
+func (r blockingReader) Read(p []byte) (int, error) {
+	<-r.c
+	return 0, io.EOF
 }
 
 func (f *fakeBackend) Create(_ context.Context, name string, _ resource.ExecEnvSpec) (*resource.Meta, error) {
@@ -555,13 +572,14 @@ func newSessionHarness(t *testing.T) (*Orchestrator, *audit.Bus) {
 	}
 	t.Cleanup(func() { sink.Close() })
 	bus := audit.NewBus(sink)
+	backends := map[string]any{"m1": newFake(), "m2": newFake()}
 	orch, err := New(Deps{
 		Store:    st,
 		Audit:    bus,
 		Backend:  fakeAdapter{newFake()},
 		WorkHome: filepath.Join(dir, "work_home"),
 		Tenant:   "local",
-		Backends: map[string]any{"m1": newFake()},
+		Backends: backends,
 	})
 	if err != nil {
 		t.Fatalf("orchestrator: %v", err)
@@ -596,6 +614,215 @@ func TestSessionCapNoticeFiresAtThreshold(t *testing.T) {
 	}
 	if info.Notice == "" {
 		t.Fatal("5th concurrent session missing cap notice")
+	}
+}
+
+// ---- idle lifecycle (AD-041) ----
+
+// fakeMachineConn scripts the connection face for the idle sweep tests.
+type fakeMachineConn struct {
+	mu      sync.Mutex
+	disc    []string
+	connErr map[string]error
+}
+
+func (f *fakeMachineConn) Connect(_ context.Context, machine string) (string, error) {
+	if err := f.connErr[machine]; err != nil {
+		return "disconnected", err
+	}
+	return "connected", nil
+}
+
+func (f *fakeMachineConn) Disconnect(machine string) error {
+	f.mu.Lock()
+	f.disc = append(f.disc, machine)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeMachineConn) Declared() []string { return []string{"m1", "m2"} }
+
+func (f *fakeMachineConn) disconnected() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.disc...)
+}
+
+func TestSessionIdleSweepClosesIdleSkipsBusy(t *testing.T) {
+	orch, bus := newSessionHarness(t)
+	orch.sessionIdle = 100 * time.Millisecond
+
+	s1, err := orch.ShellNew(context.Background(), "m1", "sleeper")
+	if err != nil {
+		t.Fatalf("shell_new: %v", err)
+	}
+	s2, err := orch.ShellNew(context.Background(), "m1", "busy")
+	if err != nil {
+		t.Fatalf("shell_new: %v", err)
+	}
+	// busy session: fake pipes never produce a marker, so Send times out and
+	// the session stays busy past s1's sweep horizon. Send's third arg is
+	// SECONDS — 1s keeps the test fast while covering the 150ms sweep gate.
+	sentDone := make(chan struct{})
+	go func() {
+		_, _ = orch.ShellExecInSession(context.Background(), s2.ID, "long-running", 1)
+		close(sentDone)
+	}()
+	time.Sleep(150 * time.Millisecond) // s1 idle beyond TTL; s2 busy
+
+	if n := orch.sessionIdlePass(orch.sessionIdle, time.Now()); n != 1 {
+		t.Fatalf("sessionIdlePass swept %d sessions, want 1 (busy one skipped)", n)
+	}
+	// ruling 4: the swept session vanished from status; the busy one remains
+	if shells := orch.shellsKey(); len(shells) != 1 {
+		t.Fatalf("status shells = %d rows, want 1 (idle one gone, busy one kept)", len(shells))
+	}
+	if _, err := orch.ShellExecInSession(context.Background(), s1.ID, "echo hi", 5); err == nil {
+		t.Fatal("exec into swept session must fail (not found)")
+	}
+	// ruling 5: the sweep audited the close (piggyback delivers it)
+	rows, err := bus.Query(audit.Query{Tenant: "local", Limit: 10})
+	if err != nil {
+		t.Fatalf("audit query: %v", err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.Action == "shell_idle_closed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("shell_idle_closed audit event missing")
+	}
+	// busy session survives its own sweep pass once idle... and even busy:
+	if n := orch.sessionIdlePass(orch.sessionIdle, time.Now()); n != 0 {
+		t.Fatalf("second pass swept %d, want 0 (busy session immune)", n)
+	}
+	orch.mu.Lock()
+	busy := orch.sessions[s2.ID]
+	orch.mu.Unlock()
+	// wait out the busy Send (1s timeout) AND its post-Send lastUsed write,
+	// then backdate the idle clock: a busy→idle transition re-arms the
+	// sweep (the idle timer only runs while non-busy)
+	<-sentDone
+	busy.lastUsed = time.Now().Add(-time.Hour)
+	if n := orch.sessionIdlePass(orch.sessionIdle, time.Now()); n != 1 {
+		t.Fatal("busy-but-stale session must sweep once idle again")
+	}
+}
+
+func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
+	orch, bus := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{}}
+	orch.machineConn = mc
+	orch.machineIdle = 100 * time.Millisecond
+	orch.machineUsed = map[string]time.Time{}
+	orch.machineInflight = map[string]int{}
+
+	stale := time.Now().Add(-time.Hour)
+	orch.machineTouch("m1")
+	orch.machineUsed["m2"] = stale // idle beyond the window
+
+	// guard 1: in-flight work holds the machine
+	orch.machineBusyEnter("m2")
+	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 0 {
+		t.Fatal("busy machine must never be swept")
+	}
+	orch.machineBusyExit("m2") // idle clock restarts → fresh again
+
+	// guard 2: a live session keeps the machine
+	s, err := orch.ShellNew(context.Background(), "m2", "")
+	if err != nil {
+		t.Fatalf("shell_new: %v", err)
+	}
+	orch.machineUsed["m2"] = stale
+	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 0 {
+		t.Fatal("machine with a live session must never be swept")
+	}
+	orch.ShellRemove(s.ID)
+
+	// guard 3: a running async handle keeps the machine (ledger truth)
+	h := store.Handle{ID: "cp-abc1", EnvID: "local:exec_env:m2", PGID: 42, Cmd: "x", State: store.HandleRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	if err := orch.store.PutHandle(h); err != nil {
+		t.Fatalf("put handle: %v", err)
+	}
+	orch.machineUsed["m2"] = stale
+	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 0 {
+		t.Fatal("machine with running handle must never be swept")
+	}
+	if orch.machineLastUsed("m2").IsZero() {
+		t.Fatal("running-handle guard must restart the idle clock")
+	}
+	_ = orch.store.MarkHandleDead("cp-abc1", "exited(0)")
+	// the death bracket (machineBusyExit in markHandleDead) refreshes the
+	// clock — the operator's idle window restarts at death, so backdate to
+	// simulate the window having elapsed since
+	orch.machineUsed["m2"] = stale
+
+	// all clear: m2 sweeps, m1 (fresh) stays
+	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 1 {
+		t.Fatalf("sweep count = %d, want 1", n)
+	}
+	if got := mc.disconnected(); len(got) != 1 || got[0] != "m2" {
+		t.Fatalf("disconnected = %v, want [m2]", got)
+	}
+	// ruling 5: audited for piggyback
+	rows, err := bus.Query(audit.Query{Tenant: "local", Limit: 10})
+	if err != nil {
+		t.Fatalf("audit query: %v", err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.Action == "machine_idle_disconnected" && strings.Contains(string(r.ResourceID), "m2") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("machine_idle_disconnected audit event missing")
+	}
+}
+
+func TestMachineConnectDisconnectToolFace(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{"m2": fmt.Errorf("ssh refused")}}
+	orch.machineConn = mc
+
+	// unknown machine: loud error, no face call
+	if _, err := orch.MachineConnect(context.Background(), "nope"); err == nil {
+		t.Fatal("connect to undeclared machine must fail")
+	}
+	if _, err := orch.MachineDisconnect("nope"); err == nil {
+		t.Fatal("disconnect of undeclared machine must fail")
+	}
+	// happy path + idle clock refresh
+	if _, err := orch.MachineConnect(context.Background(), "m1"); err != nil {
+		t.Fatalf("machine_connect: %v", err)
+	}
+	if orch.machineLastUsed("m1").IsZero() {
+		t.Fatal("machine_connect must refresh the idle clock")
+	}
+	res, err := orch.MachineDisconnect("m1")
+	if err != nil {
+		t.Fatalf("machine_disconnect: %v", err)
+	}
+	if res["state"] != "disconnected" {
+		t.Fatalf("disconnect state = %v", res["state"])
+	}
+	if got := mc.disconnected(); len(got) != 1 || got[0] != "m1" {
+		t.Fatalf("disconnected = %v, want [m1]", got)
+	}
+	// connect error surfaces with state (fail-loud honesty)
+	res, err = orch.MachineConnect(context.Background(), "m2")
+	if err == nil {
+		t.Fatal("connect error must surface")
+	}
+	if res["error"] == nil || res["state"] != "disconnected" {
+		t.Fatalf("error result shape: %v", res)
+	}
+	// no face wired: honest refusal
+	orch2, _ := newSessionHarness(t)
+	if _, err := orch2.MachineConnect(context.Background(), "m1"); err == nil || !strings.Contains(err.Error(), "no ssh machines") {
+		t.Fatalf("unwired face error = %v", err)
 	}
 }
 

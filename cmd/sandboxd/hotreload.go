@@ -1,8 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -80,7 +80,7 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 		if _, stillDeclared := cfg.Machines[name]; stillDeclared {
 			continue
 		}
-		m.remoteBe.Disconnect(name)
+		m.remoteBe.Disconnect(name) // forget-path: registration dropped
 		delete(m.backends, name)
 		removed++
 		log.Printf("hot-reload: machine %q disconnected (declaration removed; remote companion left in place, re-declare re-adopts)", name)
@@ -106,9 +106,9 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 			log.Printf("hot-reload: machine %q connect failed (will retry lazily): %v", name, err)
 		}
 		rm := remoteMachine{be: m.remoteBe, name: name, axis: mcfg.Axis()}
-		rm.StartCompanion("default")                       // D-18 owner id
-		rm.cc.SetCaptureRetentionHours(retention)          // D-38 knob delivery
-		rm.autoDeploy = mcfg.AutoDeploy()                  // D-42 per-machine opt-out
+		rm.StartCompanion("default")              // D-18 owner id
+		rm.cc.SetCaptureRetentionHours(retention) // D-38 knob delivery
+		rm.autoDeploy = mcfg.AutoDeploy()         // D-42 per-machine opt-out
 		rm.ArmDeployer(m.auditRow)
 		m.backends[name] = &rm
 		added++

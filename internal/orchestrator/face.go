@@ -74,6 +74,8 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 	if !ok {
 		return nil, fmt.Errorf("machine %q does not support exec", target)
 	}
+	// machine idle bookkeeping (AD-041): work resets the idle clock
+	o.machineTouch(target)
 	id := o.idFor(target)
 	if async {
 		af, ok := be.(asyncExecFace)
@@ -117,6 +119,9 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 		// ledger = the platform's record of what we manage (AD-030): a
 		// running async process is ours the moment it exists. Write-ahead —
 		// if we crash here, the ledger row (created) is the recovery seed.
+		// The machine counts as busy until the handle dies: the async
+		// bracket ends in markHandleDead (companion ledger truth).
+		o.machineBusyEnter(target)
 		exeEnv := "docker"
 		if _, isComp := be.(interface {
 			ReconcileLedger(ctx context.Context) ([]map[string]any, error)
@@ -147,7 +152,11 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 	if timeoutSecs <= 0 {
 		opts.Timeout = o.execTimeout
 	}
+	// blocking bracket (AD-041 ruling 2): the idle clock restarts when the
+	// command returns
+	o.machineBusyEnter(target)
 	res, err := ef.Exec(ctx, id, cmd, opts)
+	o.machineBusyExit(target)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +184,7 @@ func (o *Orchestrator) FileRead(ctx context.Context, machine, path string) (stri
 	if !ok {
 		return "", fmt.Errorf("machine %q does not support files", machine)
 	}
+	o.machineTouch(lastSeg(string(id))) // idle clock reset (AD-041)
 	return ff.ReadFile(ctx, id, path)
 }
 
@@ -187,6 +197,7 @@ func (o *Orchestrator) FileWrite(ctx context.Context, machine, path, content str
 	if !ok {
 		return fmt.Errorf("machine %q does not support files", machine)
 	}
+	o.machineTouch(lastSeg(string(id))) // idle clock reset (AD-041)
 	return ff.WriteFile(ctx, id, path, content)
 }
 
@@ -515,6 +526,9 @@ func (o *Orchestrator) shellsKey() map[string]any {
 			"env":     rec.s.Env,
 			"dialect": rec.s.Dialect.Name(),
 			"purpose": rec.purpose,
+			// idle seconds since the last command RETURNED (AD-041): the
+			// auto-close window an agent can see before it fires
+			"idle_seconds": int(time.Since(rec.lastUsed).Seconds()),
 		}
 	}
 	return out
@@ -541,6 +555,9 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 			"state":     state,
 			"kind":      "shell",
 			"created":   rec.created.UTC().Format(time.RFC3339),
+			// idle seconds since the last command returned (AD-041) — the
+			// session auto-closes when this exceeds the idle window
+			"idle_seconds": int(time.Since(rec.lastUsed).Seconds()),
 		})
 	}
 	o.mu.Unlock()
@@ -1089,6 +1106,16 @@ func (o *Orchestrator) markHandleDead(handleID string, terminal string) {
 		return
 	}
 	o.auditEvent("", "process_event", "handle dead", handleID+" "+terminal)
+	// async bracket ends (AD-041): the handle's machine is idle-eligible
+	// again from now (the sweep re-checks running rows before parking, so
+	// an env-only miss here stays safe)
+	if h, err := o.store.GetHandle(handleID); err == nil {
+		env := string(h.EnvID)
+		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
+			env = env[i+1:]
+		}
+		o.machineBusyExit(env)
+	}
 }
 
 // searchGlob / listFiles: P0 host-side walk for the docker backend (workdir
@@ -1105,9 +1132,10 @@ func firstLine(s string) string {
 
 // sessionRecord is one live shell session in the registry.
 type sessionRecord struct {
-	s       *shell.Session
-	purpose string
-	created time.Time
+	s        *shell.Session
+	purpose  string
+	created  time.Time
+	lastUsed time.Time // idle-TTL clock (AD-041): refreshed on each exec; a busy session is never swept — the timer waits for idle
 }
 
 // ShellNew opens a persistent shell on the target (default env when no
@@ -1120,6 +1148,7 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 	name := o.machineOrDefault(machine)
 	be := o.backendFor(name)
 	d := o.dialectFor(name)
+	o.machineTouch(name) // a session keeps its machine's connection alive (AD-041)
 
 	var stdin io.WriteCloser
 	var stdout io.Reader
@@ -1158,7 +1187,7 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 	if o.sessions == nil {
 		o.sessions = map[string]*sessionRecord{}
 	}
-	o.sessions[id] = &sessionRecord{s: s, purpose: purpose, created: time.Now()}
+	o.sessions[id] = &sessionRecord{s: s, purpose: purpose, created: time.Now(), lastUsed: time.Now()}
 	info := &SessionInfo{ID: id, Env: name, Dialect: d.Name(), Purpose: purpose, State: "ready"}
 	// Session-cap notice (AD-028 revised: notice-soft, never hard-refuse) —
 	// counted HERE, not in the backends: o.sessions is the one authoritative
@@ -1202,7 +1231,11 @@ type SessionInfo struct {
 	Purpose string `json:"purpose,omitempty"`
 	State   string `json:"state"`
 	Created string `json:"created"`
-	Notice  string `json:"notice,omitempty"` // soft-cap warning etc. (AD-028 revised: inform, don't refuse)
+	// IdleSeconds = seconds since the last command returned (AD-041): the
+	// session auto-closes when this exceeds limits.session_idle_seconds
+	// (default 1800). Shown in status shells rows and async_list too.
+	IdleSeconds int    `json:"idle_seconds"`
+	Notice      string `json:"notice,omitempty"` // soft-cap warning etc. (AD-028 revised: inform, don't refuse)
 }
 
 // ShellExecInSession runs one blocking command inside a registered session.
@@ -1213,7 +1246,13 @@ func (o *Orchestrator) ShellExecInSession(ctx context.Context, shellID, cmd stri
 	if rec == nil {
 		return nil, fmt.Errorf("shell %q not found (status shows the shells key)", shellID)
 	}
+	o.machineTouch(rec.s.Env) // session activity keeps the machine's idle clock fresh (AD-041)
 	out, code, err := rec.s.Send(cmd, time.Duration(timeoutSecs)*time.Second)
+	// idle-TTL clock (AD-041): the idle window restarts when the command
+	// RETURNS (busy or not — a timed-out command still counts as activity)
+	o.mu.Lock()
+	rec.lastUsed = time.Now()
+	o.mu.Unlock()
 	res := map[string]any{
 		"shell_id":  shellID,
 		"exit_code": code,
@@ -1253,9 +1292,58 @@ func (o *Orchestrator) ShellList() []SessionInfo {
 		out = append(out, SessionInfo{
 			ID: id, Env: rec.s.Env, Dialect: rec.s.Dialect.Name(),
 			Purpose: rec.purpose, State: state,
-			Created: rec.created.UTC().Format(time.RFC3339),
+			Created:     rec.created.UTC().Format(time.RFC3339),
+			IdleSeconds: int(time.Since(rec.lastUsed).Seconds()),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// ---- idle lifecycle sweeps (AD-041) ----
+
+// sessionIdlePass closes sessions idle longer than ttl (busy sessions are
+// skipped — the idle clock only runs while the session is non-busy, per
+// the AD-041 ruling). Swept sessions disappear from status entirely
+// (ruling 4) and leave one audit event for the piggyback (ruling 5).
+// Exported for tests; the ticker path is startSessionSweep.
+func (o *Orchestrator) sessionIdlePass(ttl time.Duration, now time.Time) int {
+	o.mu.Lock()
+	victims := make([]*sessionRecord, 0, 1)
+	for id, rec := range o.sessions {
+		if rec.s.Busy() {
+			continue // busy: the idle timer is not running
+		}
+		if now.Sub(rec.lastUsed) >= ttl {
+			victims = append(victims, rec)
+			delete(o.sessions, id) // ruling 4: gone from status at once
+		}
+	}
+	o.mu.Unlock()
+	for _, rec := range victims {
+		rec.s.Close() // idempotent; teardown runs via Close
+		o.auditEvent(resource.ResourceID(rec.s.Env), "", "shell_idle_closed",
+			fmt.Sprintf("shell_id=%s idle_seconds=%d purpose=%q", rec.s.ID, int(now.Sub(rec.lastUsed).Seconds()), rec.purpose))
+	}
+	return len(victims)
+}
+
+// startSessionSweep ticks the session idle TTL (AD-041). 30s cadence —
+// well under half the smallest sane window, pure in-memory cost.
+func (o *Orchestrator) startSessionSweep() {
+	if o.sessionIdle <= 0 {
+		return
+	}
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			o.sessionIdlePass(o.sessionIdle, time.Now())
+			select {
+			case <-o.sessCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
 }

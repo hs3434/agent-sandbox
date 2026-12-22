@@ -42,6 +42,14 @@ var toolSchemas = map[string]*jsonschema.Schema{
 		entry("shell_id", str(), "session id from shell_new"),
 		"shell_id",
 	),
+	"machine_connect": obj(
+		entry("machine", str(), "declared machine name (status shows the ssh key)"),
+		"machine",
+	),
+	"machine_disconnect": obj(
+		entry("machine", str(), "declared machine name (status shows the ssh key)"),
+		"machine",
+	),
 	"async_list": obj(),
 	"async_read": obj(
 		entry("handle_id", str(), "id from async_list: 64-hex exec, cp-* companion, bld-* build, or shell:<id> session"),

@@ -152,6 +152,10 @@ func main() {
 	}
 
 	// reconcile: adopt daemon-truth before serving (spec §3.1)
+	// machineConnAdapter bridges the orchestrator's connection face to the
+	// per-machine remoteMachine adapters (machine_connect/disconnect +
+	// idle sweep, AD-041).
+	mca := &machineConnAdapter{machines: namedBackends}
 	orch, err := orchestrator.New(orchestrator.Deps{
 		Store:                 st,
 		Audit:                 bus,
@@ -163,6 +167,9 @@ func main() {
 		ExecTimeout:           cfg.ResolveExecTimeout(),
 		CaptureRetentionHours: cfg.ResolveCaptureRetention(),
 		AuditRetentionDays:    cfg.Limits.AuditRetentionDays,
+		SessionIdle:           cfg.ResolveSessionIdle(),
+		MachineIdle:           cfg.ResolveMachineIdle(),
+		MachineConn:           mca,
 		EnsureDeployed: func(ctx context.Context, machine, trigger string) error {
 			rm, ok := namedBackends[machine]
 			if !ok || rm == nil {
@@ -254,4 +261,3 @@ func (nilDockerBackend) Create(_ context.Context, _ string, _ resource.ExecEnvSp
 func (nilDockerBackend) Remove(_ context.Context, _ resource.ResourceID, _ bool) error {
 	return fmt.Errorf("docker axis unavailable (daemon started without docker.sock)")
 }
-

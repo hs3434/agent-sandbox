@@ -36,7 +36,14 @@ func (b *Backend) UploadBinary(ctx context.Context, machine, remotePath string, 
 // CompanionPing rounds the ping RPC through the companion client and
 // returns the server's self-reported proto version. ok=false when the
 // channel is down (transport error or negative ack).
+// Parked/disconnected clients answer from cache WITHOUT dialing (AD-041
+// ruling 3: a parked machine must not be woken by probes — else every boot
+// scan / upgrade round would tear the idle-disconnect straight back up).
+// Fresh dials are the deployer's own job (its dial loop owns reconnection).
 func (c *CompanionClient) PingVersion(ctx context.Context) (string, bool) {
+	if c.Parked() || c.State() == "parked" || c.State() == "disconnected" {
+		return "", false
+	}
 	res, err := c.Call(ctx, "ping", nil)
 	if err != nil || res["ok"] != true {
 		return "", false

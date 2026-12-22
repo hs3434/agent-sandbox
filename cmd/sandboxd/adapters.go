@@ -41,6 +41,84 @@ func (m *remoteMachine) StartCompanion(ownerID string) {
 	m.cc = m.be.NewCompanionClient(m.name, ownerID)
 }
 
+// UnparkConnect is the machine_connect path (AD-041): lift the parked
+// suspension and dial the companion now (explicit reconnection — the one
+// place a parked machine is allowed to wake). Reports the fresh channel
+// state; thin machines return their ControlMaster state.
+func (m *remoteMachine) UnparkConnect(ctx context.Context) (string, error) {
+	if m.cc != nil {
+		m.cc.Unpark()
+	}
+	m.InvalidateStateCache()
+	if err := m.be.EnsureConnected(m.name); err != nil {
+		return m.be.State(m.name), err
+	}
+	st := "connected"
+	if m.cc != nil && m.CompanionState() == "active" {
+		st = "companion-active"
+	}
+	return st, nil
+}
+
+// Disconnect parks the machine (machine_disconnect + idle sweep, AD-041):
+// thin → ControlMaster exit (registration KEPT — unlike the hot-reload
+// Disconnect, the machine stays declared; ensureAlive transparently
+// reconnects on the next work op); companion → the channel parks (no dials
+// from any path until machine_connect). Busy sessions are NOT cut: the
+// caller (orchestrator) checks session/handle liveness before sweeping;
+// the explicit machine_disconnect tool is the human override that may cut.
+func (m *remoteMachine) Disconnect() {
+	if m.cc != nil {
+		m.cc.Park()
+	}
+	m.be.MasterExit(m.name)
+}
+
+// DisconnectForget is the hot-reload path (registration dropped): renamed
+// from Disconnect for clarity — this one REMOVES the machine from the
+// backend registry (re-declare re-adopts, D-44).
+func (m *remoteMachine) DisconnectForget() {
+	if m.cc != nil {
+		m.cc.Park()
+	}
+	m.be.Disconnect(m.name)
+}
+
+// ---- machineConnAdapter (orchestrator's machine connection face, AD-041) ----
+
+// machineConnAdapter routes MachineConnect/MachineDisconnect/Declared to the
+// per-machine adapters (wired once at compose; machines hot-reload under it
+// — the map holds pointers).
+type machineConnAdapter struct {
+	machines map[string]*remoteMachine
+}
+
+func (a *machineConnAdapter) Connect(ctx context.Context, machine string) (string, error) {
+	rm, ok := a.machines[machine]
+	if !ok || rm == nil {
+		return "", fmt.Errorf("machine %q not declared", machine)
+	}
+	return rm.UnparkConnect(ctx)
+}
+
+func (a *machineConnAdapter) Disconnect(machine string) error {
+	rm, ok := a.machines[machine]
+	if !ok || rm == nil {
+		return fmt.Errorf("machine %q not declared", machine)
+	}
+	rm.Disconnect()
+	return nil
+}
+
+func (a *machineConnAdapter) Declared() []string {
+	out := make([]string, 0, len(a.machines))
+	for name := range a.machines {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ArmDeployer wires the unattended deploy pipeline for this machine
 // (task e2994cbd D-42). audit receives one row per install action (C-20).
 // autoDeploy=false machines never get a deployer (T-6: untouched = idle).
@@ -70,6 +148,15 @@ func (m *remoteMachine) DeployStatus() (deploy.State, string) {
 		return deploy.StateIdle, "off" // opt-out marker (T-6 honest thin)
 	}
 	return m.deployer.Status(m.name)
+}
+
+// InvalidateStateCache drops the cached companion probe state (UnparkConnect
+// refreshes the fact immediately instead of serving a stale "down" for 5s).
+func (m *remoteMachine) InvalidateStateCache() {
+	m.stateMu.Lock()
+	m.cachedState = ""
+	m.stateAt = time.Time{}
+	m.stateMu.Unlock()
 }
 
 func (m *remoteMachine) osType() string {
@@ -103,14 +190,31 @@ func (m *remoteMachine) CompanionWorkdir() string {
 // only when a ping round-trip succeeds — never inferred from config.
 // Cached 5s: file ops would otherwise pay a full ping round-trip each; a
 // dead channel surfaces through the op's own transport error anyway.
+// Parked/disconnected channels answer from CACHE without pinging (AD-041
+// ruling 3: status must never wake a parked machine — a fresh dial here
+// would defeat idle-disconnect on every status poll). The cached "down"
+// fact is refreshed only by real traffic (work ops ping as a side effect).
 func (m *remoteMachine) CompanionState() string {
 	if m.cc == nil {
 		return "absent"
+	}
+	if m.cc.Parked() {
+		return "parked"
 	}
 	m.stateMu.Lock()
 	if time.Since(m.stateAt) < 5*time.Second && m.cachedState != "" {
 		st := m.cachedState
 		m.stateMu.Unlock()
+		return st
+	}
+	// cache miss + channel down → answer from the cached fact (no dial);
+	// only a previously-ACTIVE cache may expire into a live probe
+	if m.cachedState != "active" && m.cachedState != "stale" && m.cc.State() != "connected" {
+		st := m.cachedState
+		m.stateMu.Unlock()
+		if st == "" {
+			return "down"
+		}
 		return st
 	}
 	m.stateMu.Unlock()
@@ -457,6 +561,14 @@ func (a orchestratorFaceAdapter) ShellNew(ctx context.Context, machine, purpose 
 
 func (a orchestratorFaceAdapter) ShellRemove(shellID string) bool {
 	return a.o.ShellRemove(shellID)
+}
+
+func (a orchestratorFaceAdapter) MachineConnect(ctx context.Context, machine string) (map[string]any, error) {
+	return a.o.MachineConnect(ctx, machine)
+}
+
+func (a orchestratorFaceAdapter) MachineDisconnect(machine string) (map[string]any, error) {
+	return a.o.MachineDisconnect(machine)
 }
 
 func (a orchestratorFaceAdapter) ShellList() []mcpserver.ShellInfo {

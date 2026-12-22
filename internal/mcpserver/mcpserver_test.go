@@ -18,7 +18,7 @@ func (s *Server) callTool(t *testing.T, name string, args json.RawMessage) (any,
 }
 
 func TestToolFaceComplete(t *testing.T) {
-	// the face: 18 tools / 6 families (spec §4, AD-026/027 + async face unification: shell_list → status, process_wait → async_list)
+	// the face: 21 tools / 7 families (spec §4, AD-026/027 + async face unification: shell_list → status, process_wait → async_list; AD-041 adds machine_connect/machine_disconnect)
 	srv := New(Deps{}) // no backend wiring — face audit only
 	got := srv.ToolNames()
 	want := []string{
@@ -27,6 +27,8 @@ func TestToolFaceComplete(t *testing.T) {
 		// shell family (4) + process surface (T11)
 		"shell_exec", "shell_new", "shell_remove",
 		"async_list", "async_read", "async_kill",
+		// machine connection (AD-041)
+		"machine_connect", "machine_disconnect",
 		// file family (4)
 		"file_read", "file_write", "file_patch", "file_search",
 		// sense family (3)
@@ -147,6 +149,7 @@ type recordingOrch struct {
 	removed   []string
 	inspected []string
 	readText  string
+	calls     []string
 }
 
 func (r *recordingOrch) Create(ctx context.Context, opts CreateOpts) (*ResourceMeta, error) {
@@ -167,7 +170,17 @@ func (r *recordingOrch) ShellNew(ctx context.Context, machine, purpose string) (
 	return &ShellInfo{}, nil
 }
 func (r *recordingOrch) ShellRemove(shellID string) bool { return true }
-func (r *recordingOrch) AsyncList() []map[string]any     { return nil }
+
+func (r *recordingOrch) MachineConnect(ctx context.Context, machine string) (map[string]any, error) {
+	r.calls = append(r.calls, "machine_connect:"+machine)
+	return map[string]any{"machine": machine, "state": "connected"}, nil
+}
+
+func (r *recordingOrch) MachineDisconnect(machine string) (map[string]any, error) {
+	r.calls = append(r.calls, "machine_disconnect:"+machine)
+	return map[string]any{"machine": machine, "state": "disconnected"}, nil
+}
+func (r *recordingOrch) AsyncList() []map[string]any { return nil }
 func (r *recordingOrch) AsyncRead(handleID string) (map[string]any, error) {
 	return map[string]any{}, nil
 }

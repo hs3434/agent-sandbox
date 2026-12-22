@@ -16,25 +16,27 @@ import (
 // registration wraps the same functions).
 func (s *Server) handlersMap() map[string]func(ctx context.Context, args json.RawMessage) (any, error) {
 	return map[string]func(context.Context, json.RawMessage) (any, error){
-		"container_create": s.toolContainerCreate,
-		"container_remove": s.toolContainerRemove,
-		"container_build":  s.toolContainerBuild,
-		"container_images": s.toolContainerImages,
-		"shell_exec":       s.toolShellExec,
-		"shell_new":        s.toolShellNew,
-		"shell_remove":     s.toolShellRemove,
-		"async_list":       s.toolAsyncList,
-		"async_read":       s.toolAsyncRead,
-		"async_kill":       s.toolAsyncKill,
-		"file_read":        s.toolFileRead,
-		"file_write":       s.toolFileWrite,
-		"file_patch":       s.toolFilePatch,
-		"file_search":      s.toolFileSearch,
-		"status":           s.toolStatus,
-		"events":           s.toolEvents,
-		"resource_inspect": s.toolInspect,
-		"state_get":        s.toolStateGet,
-		"state_put":        s.toolStatePut,
+		"container_create":   s.toolContainerCreate,
+		"container_remove":   s.toolContainerRemove,
+		"container_build":    s.toolContainerBuild,
+		"container_images":   s.toolContainerImages,
+		"shell_exec":         s.toolShellExec,
+		"shell_new":          s.toolShellNew,
+		"shell_remove":       s.toolShellRemove,
+		"machine_connect":    s.toolMachineConnect,
+		"machine_disconnect": s.toolMachineDisconnect,
+		"async_list":         s.toolAsyncList,
+		"async_read":         s.toolAsyncRead,
+		"async_kill":         s.toolAsyncKill,
+		"file_read":          s.toolFileRead,
+		"file_write":         s.toolFileWrite,
+		"file_patch":         s.toolFilePatch,
+		"file_search":        s.toolFileSearch,
+		"status":             s.toolStatus,
+		"events":             s.toolEvents,
+		"resource_inspect":   s.toolInspect,
+		"state_get":          s.toolStateGet,
+		"state_put":          s.toolStatePut,
 	}
 }
 
@@ -195,6 +197,41 @@ func (s *Server) toolShellRemove(ctx context.Context, args json.RawMessage) (any
 		return nil, fmt.Errorf("shell_id is required")
 	}
 	return map[string]any{"removed": s.deps.Orch.ShellRemove(id), "_events": s.piggyback(ctx)}, nil
+}
+
+// ---- machine connection family (AD-041: explicit connect/disconnect +
+// idle auto-disconnect; work ops reconnect transparently, option A) ----
+
+func (s *Server) toolMachineConnect(ctx context.Context, args json.RawMessage) (any, error) {
+	if s.deps.Orch == nil {
+		return nil, s.backendUnavailable()
+	}
+	name := argStr(args, "machine")
+	if name == "" {
+		return nil, fmt.Errorf("machine is required (status shows the ssh key)")
+	}
+	res, err := s.deps.Orch.MachineConnect(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	res["_events"] = s.piggyback(ctx)
+	return res, nil
+}
+
+func (s *Server) toolMachineDisconnect(ctx context.Context, args json.RawMessage) (any, error) {
+	if s.deps.Orch == nil {
+		return nil, s.backendUnavailable()
+	}
+	name := argStr(args, "machine")
+	if name == "" {
+		return nil, fmt.Errorf("machine is required (status shows the ssh key)")
+	}
+	res, err := s.deps.Orch.MachineDisconnect(name)
+	if err != nil {
+		return nil, err
+	}
+	res["_events"] = s.piggyback(ctx)
+	return res, nil
 }
 
 func (s *Server) toolAsyncList(ctx context.Context, args json.RawMessage) (any, error) {
@@ -413,6 +450,10 @@ func deriveModeStrings(st map[string]any) {
 				row["mode_detail"] = "companion unreachable, falling back"
 			case "thin":
 				row["mode_detail"] = "managed by operator"
+			case "parked":
+				row["mode_detail"] = "idle-disconnected or machine_disconnect — work ops reconnect transparently; machine_connect to resume now"
+			case "disconnected":
+				row["mode_detail"] = "transport down — work ops reconnect transparently; machine_connect to resume now"
 			}
 		}
 	}

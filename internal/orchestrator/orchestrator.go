@@ -33,6 +33,16 @@ type lifecycleOps interface {
 	Remove(ctx context.Context, id resource.ResourceID, purge bool) error
 }
 
+// machineConnFace is the orchestrator's view of the ssh machine connection
+// face (cmd/sandboxd machineConnAdapter): connect = explicit reconnect
+// (machine_connect tool), disconnect = park (machine_disconnect + idle
+// sweep), Declared = the sandbox.yaml machine names.
+type machineConnFace interface {
+	Connect(ctx context.Context, machine string) (string, error)
+	Disconnect(machine string) error
+	Declared() []string
+}
+
 // Deps wires the orchestrator (composition happens in cmd/sandboxd, I3).
 type Deps struct {
 	Store    *store.Store
@@ -64,31 +74,53 @@ type Deps struct {
 	// stale. Nil = no deployer wired (all machines opted out) — the lazy
 	// fallback then keeps the historical honest refusal.
 	EnsureDeployed func(ctx context.Context, machine string, trigger string) error
+	// MachineIdle is the idle-disconnect window (AD-041): machines untouched
+	// for this long with nothing in flight are parked by the sweep. 0 =
+	// sweep disabled (compose root always resolves it — 0 only in tests
+	// that never armed the machine sweep).
+	MachineIdle time.Duration
+	// SessionIdle is the persistent-session idle-TTL (AD-041): sessions idle
+	// this long (busy sessions never count) are closed and removed from
+	// status. 0 = sweep disabled (tests only).
+	SessionIdle time.Duration
+	// MachineConn is the connect/disconnect face over the ssh machine
+	// adapters (UnparkConnect / Disconnect). Nil = no ssh machines — the
+	// sweeps and machine tools then answer "not declared".
+	MachineConn interface {
+		Connect(ctx context.Context, machine string) (string, error)
+		Disconnect(machine string) error
+		Declared() []string
+	}
 }
 
 // Orchestrator is the control-plane composition: one default backend (docker)
 // plus named backends (ssh machines from sandbox.yaml, AD-026 selector
 // semantics).
 type Orchestrator struct {
-	mu             sync.Mutex
-	sessions       map[string]*sessionRecord
-	sessCtx        context.Context // lives as long as the process; sessions outlive individual tool calls
-	sessCtxCancel  context.CancelFunc
-	store          *store.Store
-	audit          *audit.Bus
-	backend        lifecycleOps
-	backends       map[string]any // machine name -> backend (ssh machines)
-	workHome       string
-	workHomeHost   string // host view, WorkdirFor display only (§13.1)
-	tenant         string
-	locks          *resource.Orchestrator
-	defaultEnvName string                                                   // follow-style default (dwelling ops switch)
-	execTimeout    time.Duration                                            // I6: config override ?: 60s contract default
-	imageLister    func() ([]string, error)                                 // docker image enumeration (nil = unsupported)
-	pullCache      map[string]time.Time                                     // async_list pull-truth TTL (burst calls don't multiply probes)
-	captureHours   int                                                      // docker-axis capture sweep window (D-38, 0 = 24h)
-	auditDays      int                                                      // audit ledger prune window (0 = keep forever — the default)
-	ensureDeploy   func(ctx context.Context, machine, trigger string) error // unattended deploy hook (e2994cbd D-42; nil = none)
+	mu              sync.Mutex
+	sessions        map[string]*sessionRecord
+	sessCtx         context.Context // lives as long as the process; sessions outlive individual tool calls
+	sessCtxCancel   context.CancelFunc
+	store           *store.Store
+	audit           *audit.Bus
+	backend         lifecycleOps
+	backends        map[string]any // machine name -> backend (ssh machines)
+	workHome        string
+	workHomeHost    string // host view, WorkdirFor display only (§13.1)
+	tenant          string
+	locks           *resource.Orchestrator
+	defaultEnvName  string                                                   // follow-style default (dwelling ops switch)
+	execTimeout     time.Duration                                            // I6: config override ?: 60s contract default
+	imageLister     func() ([]string, error)                                 // docker image enumeration (nil = unsupported)
+	pullCache       map[string]time.Time                                     // async_list pull-truth TTL (burst calls don't multiply probes)
+	captureHours    int                                                      // docker-axis capture sweep window (D-38, 0 = 24h)
+	auditDays       int                                                      // audit ledger prune window (0 = keep forever — the default)
+	ensureDeploy    func(ctx context.Context, machine, trigger string) error // unattended deploy hook (e2994cbd D-42; nil = none)
+	sessionIdle     time.Duration                                            // session idle-TTL (AD-041; 0 = sweep disabled)
+	machineIdle     time.Duration                                            // machine idle-disconnect window (AD-041; 0 = sweep disabled)
+	machineConn     machineConnFace                                          // connect/disconnect face (nil = no ssh machines)
+	machineUsed     map[string]time.Time                                     // machine idle clock: last work touch (AD-041)
+	machineInflight map[string]int                                           // machines with work in flight (sweep skips; hard guard vs goroutine races)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -111,25 +143,32 @@ func New(deps Deps) (*Orchestrator, error) {
 	}
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	o := &Orchestrator{
-		store:         deps.Store,
-		audit:         deps.Audit,
-		backend:       deps.Backend,
-		backends:      deps.Backends,
-		workHome:      deps.WorkHome,
-		workHomeHost:  deps.WorkHomeHost,
-		tenant:        deps.Tenant,
-		locks:         resource.NewOrchestrator(),
-		execTimeout:   timeout,
-		imageLister:   deps.ImageLister,
-		captureHours:  deps.CaptureRetentionHours,
-		auditDays:     deps.AuditRetentionDays,
-		ensureDeploy:  deps.EnsureDeployed,
-		sessCtx:       sessCtx,
-		sessCtxCancel: sessCancel,
-		pullCache:     map[string]time.Time{},
+		store:           deps.Store,
+		audit:           deps.Audit,
+		backend:         deps.Backend,
+		backends:        deps.Backends,
+		workHome:        deps.WorkHome,
+		workHomeHost:    deps.WorkHomeHost,
+		tenant:          deps.Tenant,
+		locks:           resource.NewOrchestrator(),
+		execTimeout:     timeout,
+		imageLister:     deps.ImageLister,
+		captureHours:    deps.CaptureRetentionHours,
+		auditDays:       deps.AuditRetentionDays,
+		sessionIdle:     deps.SessionIdle,
+		machineIdle:     deps.MachineIdle,
+		machineConn:     deps.MachineConn,
+		machineUsed:     map[string]time.Time{},
+		machineInflight: map[string]int{},
+		ensureDeploy:    deps.EnsureDeployed,
+		sessCtx:         sessCtx,
+		sessCtxCancel:   sessCancel,
+		pullCache:       map[string]time.Time{},
 	}
 	o.reconcileHandles(deps.Backend)
 	o.startCaptureSweep()
+	o.startSessionSweep()
+	o.startMachineIdleSweep()
 	o.startAuditPrune()
 	return o, nil
 }
@@ -173,8 +212,174 @@ func (o *Orchestrator) auditPrunePass() {
 	}
 }
 
-// startCaptureSweep launches the docker-axis capture sweep (task 472d263d,
-// D-38): boot + every 30min, <work_home>/.outputs/*.log older than the
+// ---- machine idle lifecycle (AD-041) ----
+
+// machineTouch records work activity on a machine (idle clock reset).
+// Every machine-routing work op calls this; status NEVER does (ruling 3:
+// observation must not wake the machine).
+func (o *Orchestrator) machineTouch(name string) {
+	o.mu.Lock()
+	o.machineUsed[name] = time.Now()
+	o.mu.Unlock()
+}
+
+// machineBusyEnter/machineBusyExit bracket long-running work (blocking exec,
+// session commands): the idle sweep skips machines with in-flight work and
+// only STARTS its idle clock when the work returns (ruling 2).
+func (o *Orchestrator) machineBusyEnter(name string) {
+	o.mu.Lock()
+	o.machineInflight[name]++
+	o.machineUsed[name] = time.Now() // busy time is not idle time
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) machineBusyExit(name string) {
+	o.mu.Lock()
+	if o.machineInflight[name] > 0 {
+		o.machineInflight[name]--
+	}
+	o.machineUsed[name] = time.Now() // idle clock starts when work RETURNS
+	o.mu.Unlock()
+}
+
+// MachineConnect is the machine_connect tool face (AD-041): explicit
+// reconnection of a declared machine (parked → unparked + dial; thin →
+// master rebuilt). Refreshes the idle clock. Unknown machines fail loudly.
+func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[string]any, error) {
+	if o.machineConn == nil {
+		return nil, fmt.Errorf("no ssh machines declared (sandbox.yaml machines)")
+	}
+	declared := false
+	for _, n := range o.machineConn.Declared() {
+		if n == machine {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		return nil, fmt.Errorf("machine %q not declared (sandbox.yaml machines; status shows the ssh key)", machine)
+	}
+	st, err := o.machineConn.Connect(ctx, machine)
+	o.machineTouch(machine)
+	res := map[string]any{"machine": machine, "state": st}
+	if err != nil {
+		res["error"] = err.Error()
+		return res, err // fail-loud: the tool face surfaces the reason
+	}
+	o.auditEvent(o.idFor(machine), "tool_call", "machine_connect", st)
+	return res, nil
+}
+
+// MachineDisconnect is the machine_disconnect tool face (AD-041): explicit
+// park. Works even while busy (ruling 2: the human override may cut);
+// work ops on the machine transparently reconnect afterwards (option A).
+func (o *Orchestrator) MachineDisconnect(machine string) (map[string]any, error) {
+	if o.machineConn == nil {
+		return nil, fmt.Errorf("no ssh machines declared (sandbox.yaml machines)")
+	}
+	declared := false
+	for _, n := range o.machineConn.Declared() {
+		if n == machine {
+			declared = true
+			break
+		}
+	}
+	if !declared {
+		return nil, fmt.Errorf("machine %q not declared (sandbox.yaml machines; status shows the ssh key)", machine)
+	}
+	if err := o.machineConn.Disconnect(machine); err != nil {
+		return nil, err
+	}
+	o.auditEvent(o.idFor(machine), "", "machine_disconnected", "explicit machine_disconnect")
+	return map[string]any{"machine": machine, "state": "disconnected",
+		"note": "work ops reconnect transparently (AD-028); machine_connect to re-pin now"}, nil
+}
+
+// machineIdlePass parks machines idle beyond the window (AD-041 sweep).
+// Skip guards, in order: not declared / work in flight / live shell session
+// / running async handle / recently touched. Idle clock STARTS when the
+// last work returns (machineBusyExit stamps lastUsed). Exported for tests.
+func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
+	if o.machineConn == nil {
+		return 0
+	}
+	suspended := make([]string, 0, 1)
+	o.mu.Lock()
+	for _, name := range o.machineConn.Declared() {
+		if o.machineInflight[name] > 0 {
+			continue // ruling 2: busy machines wait for idle
+		}
+		if o.machineHasLiveSessionLocked(name) {
+			continue // a live session rides the connection — it keeps it
+		}
+		last, seen := o.machineUsed[name]
+		if !seen {
+			continue // never touched since boot: boot already probed it once; first sweep after first touch
+		}
+		if now.Sub(last) < ttl {
+			continue
+		}
+		suspended = append(suspended, name)
+	}
+	o.mu.Unlock()
+	n := 0
+	for _, name := range suspended {
+		if o.machineRunningHandles(name) > 0 {
+			o.machineTouch(name) // running async work: keep the transport, restart its clock
+			continue
+		}
+		if err := o.machineConn.Disconnect(name); err != nil {
+			continue // adapter already disconnected / raced: honest skip
+		}
+		n++
+		o.auditEvent(o.idFor(name), "", "machine_idle_disconnected",
+			fmt.Sprintf("idle_seconds=%d window=%ds (machine_connect to resume; work ops reconnect transparently)", int(now.Sub(o.machineLastUsed(name)).Seconds()), int(ttl.Seconds())))
+	}
+	return n
+}
+
+// machineLastUsed reads the idle clock (audit detail only).
+func (o *Orchestrator) machineLastUsed(name string) time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if t, ok := o.machineUsed[name]; ok {
+		return t
+	}
+	return time.Time{}
+}
+
+// machineHasLiveSessionLocked reports whether a non-terminated shell
+// session lives on the machine (caller holds o.mu). Such a session keeps
+// the machine's connection alive (the idle sweep must not cut under it).
+func (o *Orchestrator) machineHasLiveSessionLocked(machine string) bool {
+	for _, rec := range o.sessions {
+		if rec.s.Env == machine && rec.s.Health() != "terminated" {
+			return true
+		}
+	}
+	return false
+}
+
+// startMachineIdleSweep ticks the machine idle window (AD-041). 30s cadence.
+func (o *Orchestrator) startMachineIdleSweep() {
+	if o.machineIdle <= 0 || o.machineConn == nil {
+		return
+	}
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			o.machineIdlePass(o.machineIdle, time.Now())
+			select {
+			case <-o.sessCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+// startCaptureSweep launches the docker-axis capture sweep (task 472d263d,// D-38): boot + every 30min, <work_home>/.outputs/*.log older than the
 // retention window is deleted — C-14 exempts running handles' files (a
 // zero-output long job must not lose future output; windows cannot unlink
 // an open file anyway). C-13: one audit line per sweep pass, counts only.

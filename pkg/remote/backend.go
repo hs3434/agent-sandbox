@@ -174,6 +174,43 @@ func (b *Backend) Disconnect(name string) {
 	}
 }
 
+// MasterExit drops the ControlMaster but KEEPS the machine registered
+// (machine_disconnect + idle sweep, AD-041): the next work op transparently
+// rebuilds via ensureAlive (AD-028 self-heal), sessions/handles on this
+// machine stay addressable in the orchestrator registry. Unknown machine →
+// no-op (idempotent).
+func (b *Backend) MasterExit(name string) {
+	b.mu.Lock()
+	st := b.machines[name]
+	b.mu.Unlock()
+	if st == nil {
+		return
+	}
+	_ = b.masterExit(st)
+	setMachineState(st, "disconnected")
+}
+
+// EnsureConnected brings the machine's master up WITHOUT a probe round-trip
+// (machine_connect path, AD-041): masterUp cleans any stale socket first,
+// so this is also the explicit repair after a zombie probe would have
+// failed. Idempotent for an already-live master (masterUp exits the old
+// one and builds fresh — the probe-honesty tradeoff of -O check does not
+// apply here: this is an explicit connect, not a lazy heal).
+func (b *Backend) EnsureConnected(name string) error {
+	b.mu.Lock()
+	st, ok := b.machines[name]
+	b.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("machine %q not declared (sandbox.yaml machines)", name)
+	}
+	if err := b.masterUp(st); err != nil {
+		setMachineState(st, "disconnected")
+		return err
+	}
+	setMachineState(st, "connected")
+	return nil
+}
+
 // masterUp builds/rebuilds the ControlMaster (transparent rebuild path).
 func (b *Backend) masterUp(st *machineState) error {
 	_ = b.masterExit(st) // clean any stale socket

@@ -40,8 +40,15 @@ type CompanionClient struct {
 	ownerID string   // platform owner for socket addressing (D-18)
 	conn    net.Conn // live protocol connection (nil = down)
 	br      *bufio.Reader
-	state   string // connected | disconnected | reconnecting
+	state   string // connected | disconnected | reconnecting | parked
 	lastErr string
+	// parked = explicitly suspended (machine_disconnect / idle sweep,
+	// AD-041): NO dialing happens while parked — not from work ops, not
+	// from status probes, not from the events loop. machine_connect (or
+	// the deployer's upgrade trigger) unparks on demand. Probe paths read
+	// the cached state instead of pinging, so "status must not wake the
+	// machine" holds (AD-041 ruling 3).
+	parked  bool
 	callMu  sync.Mutex // M5: one in-flight call per client — br is not synchronized
 	dialMu  sync.Mutex // M6: single-flight dial — losers must not leak their bridge
 	dialing bool
@@ -53,6 +60,9 @@ type CompanionClient struct {
 
 	captureRetentionHours int    // D-38 sweep window, delivered via handshake (R3-1)
 	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
+
+	unparked chan struct{} // Park→Unpark transition signal (events loop resumes)
+	unparkMu sync.Once     // closes unparked exactly once per Park() cycle
 
 	pendingMu sync.Mutex
 	pending   map[string]chan callResult // request-id → reply slot (pump-read mode)
@@ -66,7 +76,7 @@ type callResult struct {
 
 // NewCompanionClient binds a client to one declared machine.
 func (b *Backend) NewCompanionClient(machine, ownerID string) *CompanionClient {
-	return &CompanionClient{backend: b, machine: machine, ownerID: ownerID, state: "disconnected", stopEvents: make(chan struct{}), pending: map[string]chan callResult{}}
+	return &CompanionClient{backend: b, machine: machine, ownerID: ownerID, state: "disconnected", stopEvents: make(chan struct{}), unparked: make(chan struct{}), pending: map[string]chan callResult{}}
 }
 
 // SetCaptureRetentionHours arms the handshake-delivered sweep window (D-38).
@@ -83,6 +93,64 @@ func (c *CompanionClient) Workdir() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.workdir
+}
+
+// Park suspends the channel (AD-041): the live conn (if any) is dropped and
+// the client enters the parked state — no dials from ANY path (work ops get
+// a typed parked error; the events loop checks the flag instead of
+// reconnecting; probes answer from cache). The remote server process is NOT
+// touched: the server keeps running and its ledger rows keep accumulating —
+// the idle sweep only skips machines with running handles, and machine
+// reconnection re-adopts the running server (probe→adopt, D-44).
+func (c *CompanionClient) Park() {
+	c.unparkMu = sync.Once{} // re-arm the signal for this park cycle
+	c.mu.Lock()
+	conn := c.conn
+	c.conn, c.br = nil, nil
+	c.parked = true
+	c.state = "parked"
+	c.lastErr = "parked: machine_disconnect / idle disconnect (AD-041)"
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	c.dropWaiters(fmt.Errorf("companion %q parked (machine_disconnect / idle disconnect)", c.machine))
+}
+
+// Unpark lifts the parked suspension (machine_connect path): the channel is
+// marked reconnecting and the next work op / probe dials again. Idempotent;
+// the events loop is nudged out of its park wait.
+func (c *CompanionClient) Unpark() {
+	c.mu.Lock()
+	was := c.parked || c.state == "parked"
+	c.parked = false
+	if c.state == "parked" {
+		c.state = "disconnected"
+	}
+	if was {
+		c.lastErr = "unparked by machine_connect"
+	}
+	c.mu.Unlock()
+	if was {
+		c.unparkMu.Do(func() { close(c.unparked) })
+	}
+}
+
+// Parked reports the parked flag (status/sweep read it without dialing).
+func (c *CompanionClient) Parked() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.parked || c.state == "parked"
+}
+
+// dropWaiters wakes pump-routed waiters (park path twin of drop()).
+func (c *CompanionClient) dropWaiters(why error) {
+	c.pendingMu.Lock()
+	for id, ch := range c.pending {
+		ch <- callResult{err: why}
+		delete(c.pending, id)
+	}
+	c.pendingMu.Unlock()
 }
 
 // State exposes the L2 vocabulary (§4.3 status reads this).
@@ -244,12 +312,19 @@ func hostOSForMatrix(osType string) string {
 
 // ensureConnected implements the sticky-dial contract: reuse a live channel,
 // else dial (fetch token → ssh -W → handshake), updating L2 vocabulary.
+// Parked clients never dial (AD-041): machine_disconnect / the idle sweep
+// parked this channel — only Unpark (machine_connect, deployer) resumes.
 func (c *CompanionClient) ensureConnected(ctx context.Context) (net.Conn, *bufio.Reader, error) {
 	c.mu.Lock()
 	if c.conn != nil {
 		conn, br := c.conn, c.br
 		c.mu.Unlock()
 		return conn, br, nil
+	}
+	if c.parked {
+		c.mu.Unlock()
+		return nil, nil, &ProtoError{Code: "parked",
+			Message: fmt.Sprintf("companion %q is parked (machine_disconnect / idle disconnect) — call machine_connect(%q) to resume", c.machine, c.machine)}
 	}
 	if c.dialing {
 		// M6 single-flight: a concurrent dial owns the slot; fail fast (the
@@ -305,9 +380,26 @@ func (c *CompanionClient) OnDead(fn func(handleID, terminal string)) {
 
 // runEvents holds a dedicated protocol conn, subscribes to "events", and
 // forwards process.exited pushes to the hook. Transport errors retry with
-// backoff — the ledger catches up on the next push or the next pull (D-21).
+// EXPONENTIAL backoff (2s→…→60s cap; the "2s forever" loop used to be a
+// connection storm against a dead remote — a weak machine felt it).
+// Parked = no retries at all: the loop parks itself alongside the channel
+// and stays parked until Unpark resets the flag (machine_connect, AD-041) —
+// the ledger catches up on the next push or the next pull (D-21).
 func (c *CompanionClient) runEvents() {
+	backoff := 2 * time.Second
 	for {
+		c.mu.Lock()
+		if c.parked || c.state == "parked" {
+			c.mu.Unlock()
+			select {
+			case <-c.stopEvents:
+				return
+			case <-c.unparked:
+				backoff = 2 * time.Second
+			}
+			continue
+		}
+		c.mu.Unlock()
 		c.deadMu.Lock()
 		fn := c.deadFn
 		c.deadMu.Unlock()
@@ -320,15 +412,20 @@ func (c *CompanionClient) runEvents() {
 		if err == nil {
 			req := &protocol.Request{ID: fmt.Sprintf("ev-%d", time.Now().UnixNano()), Method: "events"}
 			if err := protocol.WriteMessage(ec, req); err == nil {
+				backoff = 2 * time.Second // healthy round: reset the ladder
 				// consume THIS conn's replies until death; each pushed line
 				// that names process.exited goes to the hook
 				c.pumpEvents(ec, ebr, req.ID, fn)
 			}
 		}
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(backoff):
 		case <-c.stopEvents:
 			return
+		case <-c.unparked:
+		}
+		if backoff < 60*time.Second {
+			backoff *= 2
 		}
 	}
 }

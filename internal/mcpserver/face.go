@@ -17,6 +17,8 @@ type OrchestratorFace interface {
 	ShellExec(ctx context.Context, opts ExecOpts, cmd string) (map[string]any, error)
 	ShellNew(ctx context.Context, machine, purpose string) (*ShellInfo, error)
 	ShellRemove(shellID string) bool
+	MachineConnect(ctx context.Context, machine string) (map[string]any, error)
+	MachineDisconnect(machine string) (map[string]any, error)
 	AsyncList() []map[string]any
 	AsyncRead(handleID string) (map[string]any, error)
 	AsyncKill(ctx context.Context, handleID string) (map[string]any, error)

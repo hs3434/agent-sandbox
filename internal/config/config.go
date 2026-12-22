@@ -73,6 +73,19 @@ type Limits struct {
 	// never a default. Negative is a misconfiguration rejected at
 	// Validate ("a negative window prunes the future").
 	AuditRetentionDays int `yaml:"audit_retention_days,omitempty"`
+	// SessionIdleSeconds bounds an idle persistent shell session (AD-041):
+	// the idle clock starts when the session goes non-busy (a busy session
+	// is never swept — the timer waits for idle). 0 = default 1800s;
+	// negative rejected at Validate.
+	SessionIdleSeconds int `yaml:"session_idle_seconds,omitempty"`
+	// MachineIdleSeconds bounds an idle ssh machine connection (AD-041):
+	// when no work has touched the machine for this long and nothing is in
+	// flight (running handles, live sessions), the daemon drops the
+	// transport (thin: ControlMaster exit; companion: bridge closed) and
+	// parks it. Work ops transparently reconnect (AD-028 self-heal);
+	// machine_connect re-pins explicitly; status NEVER dials. 0 = default
+	// 1800s; negative rejected at Validate.
+	MachineIdleSeconds int `yaml:"machine_idle_seconds,omitempty"`
 }
 
 // ResolveCaptureRetention is the single-hit resolution (I6): user value or
@@ -83,6 +96,25 @@ func (c *Config) ResolveCaptureRetention() int {
 		return c.Limits.CaptureRetentionHours
 	}
 	return 24
+}
+
+// ResolveSessionIdle is the single-hit resolution (I6): user value or the
+// 30min contract default. The idle clock runs only while the session is
+// non-busy (AD-041 ruling: busy sessions are never swept).
+func (c *Config) ResolveSessionIdle() time.Duration {
+	if c.Limits.SessionIdleSeconds > 0 {
+		return time.Duration(c.Limits.SessionIdleSeconds) * time.Second
+	}
+	return 1800 * time.Second
+}
+
+// ResolveMachineIdle is the single-hit resolution (I6): user value or the
+// 30min contract default. Idle dropping never cuts work in flight (AD-041).
+func (c *Config) ResolveMachineIdle() time.Duration {
+	if c.Limits.MachineIdleSeconds > 0 {
+		return time.Duration(c.Limits.MachineIdleSeconds) * time.Second
+	}
+	return 1800 * time.Second
 }
 
 // Config is the whole sandbox.yaml.
@@ -130,6 +162,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.AuditRetentionDays < 0 {
 		return fmt.Errorf("limits.audit_retention_days: negative retention means a future cutoff — the first prune would delete every event incl. today's; omit for keep-forever (the default) or set a positive day count")
+	}
+	if c.Limits.SessionIdleSeconds < 0 {
+		return fmt.Errorf("limits.session_idle_seconds: negative means the timer starts in the past — the first sweep would close every session incl. busy ones; omit for the 30min default or set a positive window")
+	}
+	if c.Limits.MachineIdleSeconds < 0 {
+		return fmt.Errorf("limits.machine_idle_seconds: negative means the timer starts in the past — the first sweep would drop every machine incl. busy ones; omit for the 30min default or set a positive window")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +

@@ -1,7 +1,7 @@
 # Design Spec v3 — Agent 操作现实的支点（原"Sandbox 平台"）
 
 > 状态：v3.30 — 2026-11-25，**P0 施工基线**
-> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）；v3.33 裁定：shell_exec 无隐式默认会话（smp-parity 有意豁免，持久状态 = 显式 shell_new + shell_id，description 携带 recipe）（AD-039）；v3.34 身体模式：container_create mode=image——Dockerfile 的 CMD/ENTRYPOINT 即身体（exec 载体保持默认），exec 三入口 WorkingDir 钉死 /workspace，PID-1 信号纪律归镜像作者（AD-040）
+> 修订：v3.1 恢复边界 = 本地态；v3.2 capability = 平台原语、用例中立；v3.3 spec 即预留；v3.4 第一性重定位（赋能操作，身体/手/支点）+ 快照策略（标准镜像优先）；v3.5 身体自治（心智归 Agent）；v3.6 状态文档归本体（MCP 直连，记手的状态）；v3.7 commit 快照暂缓 + baseline=镜像引用 + 句柄持久化 + 凭证同钟；v3.8 status 工具（本体感觉与记忆分离）；v3.9 记忆键去 session 化；v3.10 记忆 = 单文档无键；v3.11 Agent 自建凭证归属澄清；v3.12 凭证子系统降级 P2；v3.13 奥卡姆清扫（P0 零快照存储）；v3.14 远程伴生服务（协议对话 + 断线五层）；v3.15 身体事件流（拉模式）；v3.16 description 指引；v3.17 响应捎带通知；v3.18 进程手收缩；v3.19 大落盘：shell_exec 双模式（async 并入）、revert 出局（不变量+键控兑现自愈）、image_build 诞生、workdir 双路径部署、DNS 网络、跟随式默认、env 元工具出局、ssh 瘦模式最小过渡、backend 双轴矩阵；v3.20 Python 对照终审：生命周期动词回归（sleep/wake）、machine 参数退场、控制面重启对账、sudo 管道注记、file 族底层特性三抄（原子写/归一化/敏感路径警告）；v3.21 scheme 再审：sleep/wake 移除（上下文税，随配额执行器 P1 回归）、image_list 补缺、machine 参数回归（P0 含 ssh——注册走配置声明）、policy/snapshot/set_default 挪 P2 + machine_list 并入 status + machine_connect 条件触发；v3.22 族重排：docker 专属面归位（container 族 4 工具以被操作物命名）、resource_inspect 并入 sense 族、companion 远程操控预留撤销；v3.23 ssh 连接自愈：ControlMaster 三件套 + 僵尸往返探测 + 会话卫生（§10.0.1，AD-028）；v3.24 P0 收口：收编所有权证据（workdir 门）、捎带事件游标（每事件一次）、身份分层（tenant:exec_env:name，名字是资产地址）（AD-029）；v3.25 所有权归位：**数据库是"我们管什么"的唯一记录**——创建先写意图（write-ahead）、对账不再收编（daemon-only = 他物，只报不动）、镜像进库（status 可全量回答）（AD-030）；v3.26 status 结构分层：集合用按名键控 map、`default` 是指针不是同级清单、网络地址入面（env 的 IP/DNS + machine 的 host:port）、machine 状态取真值（不再写死 connected）（AD-031）；v3.27 载荷按轴命名：status 用 `docker` / `ssh` 键（部署轴）而非抽象类目 `envs` / `machines`，配置侧机器声明加 `kind`（默认 ssh）（AD-032）；v3.28 浅查/深查分工：status 只留"动手当下要用的"（status/image/workdir/network），身份与出处（id/backend/created_at/tags）下沉到 resource_inspect（AD-033）；v3.29 拆除提速：容器 PID 1 改为处理 SIGTERM（`sleep infinity` 忽略信号 → 每次 stop 等满 60s 优雅窗口），测试套件 372s → 9s（AD-034）；v3.30 持久会话 + 搜索引擎化：shell_new/remove/list 三工具 + shell_exec 会话路由（marker 分帧，无 PTY）、file_search 走目标机 rg→grep 兜底、async 句柄账本闭环（write-ahead + 死亡 hook）（AD-035）；v3.31 companion 落地：sandboxd-server 二进制 + pkg/protocol 契约 + supervisor 账本 + companion client mode 翻转 + 文件协议化 + L5 reattach（AD-036）；v3.32 windows 收口：回环 TCP 传输（内核自动端口 + ssh -W 原生桥，nc 依赖移除）+ Job Object 进程模型（Git Bash sh 包装，孤儿防护）+ windows/amd64 进矩阵（AD-037）；v3.33 单引擎双视图：宿主直写轨道废除（文件操作全走 exec/协议，container_build 上下文 CopyFromContainer 拉取）+ §13.1 改语义（work_home 双视图按消费者分工：sandboxd 本地 os.* / docker bind source，WorkdirFor 展示用宿主视图）（AD-038）；v3.33 裁定：shell_exec 无隐式默认会话（smp-parity 有意豁免，持久状态 = 显式 shell_new + shell_id，description 携带 recipe）（AD-039）；v3.34 身体模式：container_create mode=image——Dockerfile 的 CMD/ENTRYPOINT 即身体（exec 载体保持默认），exec 三入口 WorkingDir 钉死 /workspace，PID-1 信号纪律归镜像作者（AD-040）；v3.35 空闲生命周期：会话空闲 TTL（busy 免疫、回收即消失）+ 机器空闲断开（守卫链 + status 永不唤醒 + companion Park 硬状态）+ machine_connect/disconnect 工具（19→21）+ 透明惰性重连（AD-041）
 > 依据：云厂商资源管理哲学（AWS/Azure/GCP/阿里云/腾讯云收敛）+ Agent 执行场景分析
 > 核心哲学：
 > 1. **第一性 = 赋能操作**：给 AI 身体（执行环境）和手（操作原语），让 AI 像人一样操作现实
@@ -695,6 +695,47 @@ server 侧拖坏）的症状：check 通过但**新 channel 打开挂死**——
 
 Agent 体验：从"不断尝试开新 powershell 试错"变为"status 瞥一眼 → disconnected →
 等自愈或按错误指引行动"。
+
+### 10.0.2 空闲生命周期——会话 TTL + 机器空闲断开（v3.35，AD-041）
+
+连接是资源，不是状态：弱机（vps04 类）连接数有限，ControlMaster 与 companion 桥
+不该无限期挂着。裁定（6 条，操作者拍板）：
+
+1. **会话空闲 TTL**：`limits.session_idle_seconds`（默认 1800s）。空闲钟从**命令
+   返回**起算（`lastUsed` 在 Send 返回后刷新）；**busy 会话永不回收**——计时器
+   只在非 busy 时走。回收 = Close + 从注册表删除 + audit `shell_idle_closed`
+   （piggyback 送达）。**回收后会话从 status 彻底消失**（不存在"terminated 幽灵行"）
+2. **机器空闲断开**：`limits.machine_idle_seconds`（默认 1800s）。跳过守卫（按序）：
+   in-flight 工作（busyEnter/Exit 括号，阻塞 exec + async 句柄）→ 存活 shell 会话
+   （会话活着 = 连接被占用）→ running 账本行（guard 后刷新其空闲钟）。空闲钟在
+   **工作返回时重启**（busy 期间不计时）。断开动作：thin → `ssh -O exit`
+   （注册保留）；companion → 通道 Park（见下）。audit `machine_idle_disconnected`
+   经 piggyback 送达
+3. **companion 不主动探测**：Park 是硬状态——`ensureConnected` 拒拨（typed
+   parked error）、`runEvents` 停轮（unparked 信号唤醒）、ping 探测与部署探测
+   （PingVersion）一律回缓存事实不拨号。**status 永不唤醒机器**——曾有的
+   "status → CompanionState → ping → 拨号"路径是空闲断开的死敌（每次轮询都把
+   连接顶活）；缓存 miss + 通道 down 时直接回缓存/down，不再探测。断线后的
+   伴生服务器进程不动（账本行照常累积，重连 probe→adopt 找回，D-44）。
+   附带硬化：runEvents 重连 2s 死循环改指数退避（2s→…→60s 封顶）——否则断网
+   时每 2s 一轮 ssh 连打弱机
+4. **状态可见性**（ruling 4）：回收的会话从 status 消失；断开的机器在 status
+   的 ssh 轴显示 `parked`/`disconnected` + mode_detail（"work ops reconnect
+   transparently; machine_connect to resume now"）；status shells 行带
+   `idle_seconds`，async_list 会话伪行同理
+5. **通知**（ruling 5）：两类清扫都发 audit 事件，piggyback 在 agent 下一次
+   调用时送达（拉模式感知栈 v3.17，不推送）
+6. **重连语义 = 方案 A（透明惰性重连）**：工作操作命中已断开机器时走既有
+   AD-028 自愈路径（ensureAlive probe→重建 / ensureConnected 拨号）无感恢复；
+   `machine_connect(name)` 显式预热/重连（unpark + master 重建，立即回
+   state）；`machine_disconnect(name)` 显式断开（busy 也可切——人的override；
+   companion park + thin master exit，注册保留）。工具面 19 → 21（7 族），
+   spec §4 的 machine_connect/disconnect 条件触发项兑现，触发条件 = 空闲
+   断开机制落地
+
+**不当行为边界**：machine_disconnect 不杀远端伴生服务器进程（它是部署资产，
+生命周期归 deployer）；会话 TTL 不斩 busy 命令（超时归 shell_exec 的 timeout）；
+空闲清扫不碰 docker 轴（容器生命周期归 container 族，idle 概念只属连接）。
 
 | Backend | capabilities | snapshot 实现 | 隔离级别 | 适用 |
 |---|---|---|---|---|
@@ -1763,6 +1804,50 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
 - 影响: §4.2 补裁定段落；shell_exec description 更新（tools.go 注册处）；
   无代码行为变化
 - 日期: 2026-12-21
+
+### AD-041: 空闲生命周期——会话 TTL + 机器空闲断开 + 透明惰性重连（v3.35）
+
+- 状态: Accepted
+- 背景: 生产轮询发现两处连接资源泄漏形态：① shell 会话无空闲回收（Python 版
+  87 天漏 54 个的同类风险——marker 分帧会话没有 PTY 断开信号，死会话靠
+  shell_remove 人肉清）；② companion 桥与 ControlMaster 永久粘住——thin 的
+  ControlPersist=300s 空闲自灭被 `status→CompanionState→ping` 探测路径抵消
+  （每次 status 都把 master 顶活），companion 断网后 runEvents 每 2s 死循环
+  重拨（弱机连接风暴）。操作者提出连接管理需求（弱机 vps04 拟入列），6 条裁定
+  见 §10.0.2
+- 备选方案:
+  - 严格门（断开后工作操作直接报错，必须 machine_connect）: 拒绝 — agent 需要
+    先调 connect 才能干活，与"赋能"相悖；AD-028 自愈本就是惰性重建，透明重连
+    是既有语义的自然延伸（方案 A 采纳）
+  - status 探测继续拨号（保证 mode 实时准确）: 拒绝 — 观察唤醒被观察物是
+    本末倒置；空闲断开在 status 轮询下永远不生效。mode 从缓存事实回答，
+    探测只由真实工作流量刷新
+  - 机器空闲断开用 DisconnectForget（摘注册）: 拒绝 — 注册摘除后账本行/会话
+    失去寻址，与"机器是声明资产"相悖；MasterExit 保注册是正确姿势
+  - companion 断开时顺带 shutdown 远端服务器: 拒绝 — 服务器进程是部署资产，
+    生命周期归 deployer；账本行照常累积，重连 probe→adopt 找回（D-44）
+- 决策: ① `limits.session_idle_seconds`（默认 1800s，负值 Validate 拒绝）——
+  空闲钟从命令返回起算、busy 永不回收、回收即从 status 消失 + audit
+  `shell_idle_closed`；② `limits.machine_idle_seconds`（默认 1800s）——守卫
+  链 in-flight→live session→running handle，空闲钟工作返回时重启，断开 =
+  thin master exit（注册保留）/ companion Park，audit
+  `machine_idle_disconnected`；③ Park 硬状态：ensureConnected 拒拨、runEvents
+  停轮（unparked 信号唤醒）、PingVersion/CompanionState 走缓存不拨号——
+  **status 永不唤醒机器**；④ machine_connect/machine_disconnect 两工具
+  （19→21），machine_connect 即 unpark + master 重建；⑤ 工作操作透明惰性
+  重连（方案 A，AD-028 路径不变）；⑥ runEvents 重连指数退避 2s→60s 封顶
+  （顺带修复连接风暴）；⑦ status shells 行/async_list 会话伪行带
+  idle_seconds
+- 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
+  internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
+  machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/
+  MachineDisconnect + 两个 sweep ticker；pkg/remote CompanionClient
+  Park/Unpark/Parked + ensureConnected parked 门 + runEvents 退避，
+  Backend.MasterExit/EnsureConnected，CompanionClient.PingVersion 缓存门；
+  cmd/sandboxd remoteMachine.Disconnect/UnparkConnect/InvalidateStateCache +
+  machineConnAdapter + CompanionState 缓存回答；internal/mcpserver 两工具
+  + schema + face 接口 + deriveModeStrings parked/disconnected 措辞；
+  docs §10.0.2
 
 ### AD-040: 身体模式 mode=image——Dockerfile 决定身体跑什么（v3.34）
 
