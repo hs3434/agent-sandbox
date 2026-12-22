@@ -36,12 +36,19 @@ func (b *Backend) UploadBinary(ctx context.Context, machine, remotePath string, 
 // CompanionPing rounds the ping RPC through the companion client and
 // returns the server's self-reported proto version. ok=false when the
 // channel is down (transport error or negative ack).
-// Parked/disconnected clients answer from cache WITHOUT dialing (AD-041
-// ruling 3: a parked machine must not be woken by probes — else every boot
-// scan / upgrade round would tear the idle-disconnect straight back up).
-// Fresh dials are the deployer's own job (its dial loop owns reconnection).
+// ONLY the parked hard-state refuses to dial (AD-041): the deployer's
+// startup probe IS a legitimate wake (boot scan / lazy fallback / upgrade
+// are work — they own reconnection), and "disconnected" is just the
+// not-currently-connected fact, not a do-not-disturb sign. The first cut
+// of this gate also refused on disconnected, which deadlocked every
+// deploy: tier1 shut the old server down (conn dies → disconnected), the
+// fresh server came up, and the probe then refused to dial the very thing
+// it was probing for — "startup-probe timeout" forever, machine stuck
+// thin. Parked machines (machine_disconnect / idle sweep) still refuse:
+// the sweep's whole point is that background probes don't wake them;
+// work-driven wakes go through EnsureDeployed, which unparks first.
 func (c *CompanionClient) PingVersion(ctx context.Context) (string, bool) {
-	if c.Parked() || c.State() == "parked" || c.State() == "disconnected" {
+	if c.Parked() {
 		return "", false
 	}
 	res, err := c.Call(ctx, "ping", nil)

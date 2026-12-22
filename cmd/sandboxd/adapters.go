@@ -135,9 +135,16 @@ func (m *remoteMachine) ArmDeployer(audit func(deploy.AuditRow)) {
 
 // EnsureDeployed drives this machine to companion-active with the embedded
 // build (boot scan and lazy fallback share this; singleflight inside).
+// Deploy is WORK (task e2994cbd D-42): it may wake a parked machine —
+// the ping probe inside refuses parked, so unpark first (idle-disconnect
+// must not deadlock the upgrade chain; the idle clock restarts via the
+// sweep's guards).
 func (m *remoteMachine) EnsureDeployed(ctx context.Context, trigger deploy.Trigger) error {
 	if m.deployer == nil {
 		return nil // opt-out: silently a no-op (the knob is the operator's)
+	}
+	if m.cc != nil && m.cc.Parked() {
+		m.cc.Unpark()
 	}
 	return m.deployer.Ensure(ctx, m.name, trigger)
 }
@@ -190,10 +197,16 @@ func (m *remoteMachine) CompanionWorkdir() string {
 // only when a ping round-trip succeeds — never inferred from config.
 // Cached 5s: file ops would otherwise pay a full ping round-trip each; a
 // dead channel surfaces through the op's own transport error anyway.
-// Parked/disconnected channels answer from CACHE without pinging (AD-041
-// ruling 3: status must never wake a parked machine — a fresh dial here
-// would defeat idle-disconnect on every status poll). The cached "down"
-// fact is refreshed only by real traffic (work ops ping as a side effect).
+// Parked channels answer from cache WITHOUT pinging (AD-041 ruling 3:
+// status must never wake a parked machine). A channel that is merely
+// disconnected still gets a real probe — the AD-041 first cut refused to
+// dial there too, and status then lied forever ("thin" while a healthy
+// companion was one dial away); worse, machine_connect's own post-dial
+// state refresh reads through this path. The idle sweep does not fight
+// this: it never calls CompanionState, and every probe success re-stamps
+// the idle clock via the machineTouch in machineConnect's caller — the
+// sweep-skip guard (running handles / live sessions / in-flight) is what
+// actually protects idle machines from probe storms, not the probe gate.
 func (m *remoteMachine) CompanionState() string {
 	if m.cc == nil {
 		return "absent"
@@ -205,16 +218,6 @@ func (m *remoteMachine) CompanionState() string {
 	if time.Since(m.stateAt) < 5*time.Second && m.cachedState != "" {
 		st := m.cachedState
 		m.stateMu.Unlock()
-		return st
-	}
-	// cache miss + channel down → answer from the cached fact (no dial);
-	// only a previously-ACTIVE cache may expire into a live probe
-	if m.cachedState != "active" && m.cachedState != "stale" && m.cc.State() != "connected" {
-		st := m.cachedState
-		m.stateMu.Unlock()
-		if st == "" {
-			return "down"
-		}
 		return st
 	}
 	m.stateMu.Unlock()
