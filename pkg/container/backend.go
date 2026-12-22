@@ -39,7 +39,7 @@ import (
 // Declared defaults (I6 declaration surface; sandbox.yaml overrides land in m4).
 const (
 	DefaultExecTimeout = 60 * time.Second
-	DefaultStopTimeout = 10 // seconds, graceful stop window (backstop; PID 1 traps SIGTERM → ~0.5s)
+	DefaultStopTimeout = 3 // seconds, graceful stop window (backstop; PID 1 traps SIGTERM → ~0.3s; images that ignore TERM burn this bounded window, down from 10s)
 	WorkdirInContainer = "/workspace"
 )
 

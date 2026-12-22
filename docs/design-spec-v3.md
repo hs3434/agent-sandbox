@@ -1790,8 +1790,11 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   相对落 /workspace，两套相对基准）；③ image 模式下 PID-1 信号纪律归
   镜像作者：Linux 不给无 handler 的 PID 1 送 SIGTERM（真机实测
   `docker kill -s TERM` 后仍 running），container_remove 将烧满
-  DefaultStopTimeout（10s 窗口）后 SIGKILL——Dockerfile 作者自行
-  trap/用 tini 等 init
+  DefaultStopTimeout 后 SIGKILL——Dockerfile 作者自行 trap/用 tini 等
+  init；该窗口随 AD-040 收口从 10s 收紧为 3s（实测不响应 TERM 的
+  image 模式服务 remove 10.3s → ~3.3s；exec 载体与响应 TERM 的服务
+  本来 ~0.3s 退，不受影响——身体层可抛弃、资产在 workdir，窗口只是
+  有界宽限）
 - 影响: pkg/resource ExecEnvSpec.Mode / Meta.Mode；pkg/container Create
   分叉 + Exec/ExecAsync/OpenSession WorkingDir 钉死；pkg/store spec
   encode/decode 带 mode；orchestrator Create 归一化+校验；mcpserver
