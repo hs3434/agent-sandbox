@@ -1907,7 +1907,22 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   exit_unknown（未看护死亡，D-21）此前不匹配 exited(/signaled 前缀被
   误读为 running，daemon 的终态裁定在平台侧永挂；现四态全映射。
   另证：daemon 重启会按 PGID 存活收养孤儿（supervisor boot 重扫），
-  收养行报 running 是真值非陈旧——裁定正确性的基准场景）；
+  收养行报 running 是真值非陈旧——裁定正确性的基准场景）
+- 修订（2026-12-23 第五轮裁定落定 + 残缝清扫）: ㉚ **换代清扫**——管理器
+  换代拥有子进程的**生命权**（统一 Windows 模式）：boot 重扫删除收养
+  分支，旧代 running 行 killProcFamily 后一律 exit_unknown（Windows 上
+  Job 随旧 daemon 关闭树早已死；unix 真杀进程组）——跨平台行为一致；
+  ㉛ **offline 是静止态**——offline→online 翻转整个删除
+  （MarkMachineOnline 已删）：翻转 = 无证据断言 running；唤醒只对账，
+  查得到落精确真值、查不到行留 offline；残留四接缝（wakeHook/
+  channelUp/MachineConnect/清扫失败回撤）全部改为对账路径；㉜
+  **单连接**——客户端对每 daemon 只有一条连接，M6 fail-fast 删除
+  （"没有第二个拨号者"）：并发调用在 dialMu 排队复用赢者连接，
+  "dial in flight" 瞬态谎言结构性消失；㉝ **平台只盯机器级**——任务
+  状态归 companion（TCP 事件桥推送），周期 pass 只守通道诚实：桥
+  down 的机器其 RUNNING 行翻 offline 冻结，恢复由对账落真值；㉞
+  **全称裁定词表**——daemon 报 running → running，其余一切 → dead
+  （真实退出码保留），不认识的字符串不是活着的证据；
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
