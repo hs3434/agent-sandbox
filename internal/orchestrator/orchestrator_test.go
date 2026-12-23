@@ -782,6 +782,84 @@ func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
 	}
 }
 
+// longRunNotifyStub ensures the sweep ticker is armed so the notify pass
+// runs; machineConn must be non-nil per startMachineIdleSweep's guard.
+func TestLongRunNotifyAlertsOnceThenSpaces(t *testing.T) {
+	orch, bus := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{}}
+	orch.machineConn = mc
+	orch.machineIdle = time.Hour // sweep armed; idle window long enough to never fire
+
+	now := time.Now()
+	old := now.Add(-45 * time.Minute)
+	fresh := now.Add(-2 * time.Minute)
+	mk := func(id, env string, created time.Time) store.Handle {
+		return store.Handle{ID: id, EnvID: resource.ResourceID("local:exec_env:" + env), PGID: 7, Cmd: "sleep 999",
+			State: store.HandleRunning, CreatedAt: created.UTC().Format(time.RFC3339)}
+	}
+	h1 := mk("cp-old1", "m1", old)  // 45min running → alert
+	h2 := mk("cp-old2", "m2", old)  // 45min running → alert (per-handle)
+	h3 := mk("cp-new", "m1", fresh) // 2min → silent
+	if err := orch.store.PutHandle(h1); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.store.PutHandle(h2); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.store.PutHandle(h3); err != nil {
+		t.Fatal(err)
+	}
+
+	orch.longRunNotifyPass(now)
+	rows, err := bus.Query(audit.Query{Tenant: "local", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, r := range rows {
+		if r.Action == "handle_long_running" {
+			got[string(r.ResourceID)] = true
+		}
+	}
+	if len(got) != 2 || !got["local:exec_env:m1"] || !got["local:exec_env:m2"] {
+		t.Fatalf("alerts = %v, want m1+m2 (fresh handle silent)", got)
+	}
+
+	// repeat 1s later: same handles must NOT re-alert (≥30min spacing)
+	orch.longRunNotifyPass(now.Add(time.Second))
+	rows, _ = bus.Query(audit.Query{Tenant: "local", Limit: 20})
+	n := 0
+	for _, r := range rows {
+		if r.Action == "handle_long_running" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("re-alert within spacing window: %d alerts, want 2", n)
+	}
+
+	// 31min later: h1/h2 re-alert, terminal handle cleans spacing memory
+	later := now.Add(31 * time.Minute)
+	_ = orch.store.MarkHandleDead("cp-new", "exited(0)")
+	orch.longRunNotifyPass(later)
+	rows, _ = bus.Query(audit.Query{Tenant: "local", Limit: 30})
+	n = 0
+	for _, r := range rows {
+		if r.Action == "handle_long_running" {
+			n++
+		}
+	}
+	if n != 4 {
+		t.Fatalf("after spacing window: %d total alerts, want 4 (2+2)", n)
+	}
+	orch.notifiedMu.Lock()
+	_, still := orch.notifiedHandles["cp-new"]
+	orch.notifiedMu.Unlock()
+	if still {
+		t.Fatal("terminal handle must leave the spacing map")
+	}
+}
+
 func TestMachineConnectDisconnectToolFace(t *testing.T) {
 	orch, _ := newSessionHarness(t)
 	mc := &fakeMachineConn{connErr: map[string]error{"m2": fmt.Errorf("ssh refused")}}

@@ -723,8 +723,11 @@ Agent 体验：从"不断尝试开新 powershell 试错"变为"status 瞥一眼 
    的 ssh 轴显示 `parked`/`disconnected` + mode_detail（"work ops reconnect
    transparently; machine_connect to resume now"）；status shells 行带
    `idle_seconds`，async_list 会话伪行同理
-5. **通知**（ruling 5）：两类清扫都发 audit 事件，piggyback 在 agent 下一次
-   调用时送达（拉模式感知栈 v3.17，不推送）
+5. **通知**（ruling 5）：三类清扫/提醒事件都走 audit → piggyback（拉模式感知栈
+   v3.17，不推送）：会话回收、机器空闲断开、**长运行句柄提醒**——RUNNING 账本行
+   ≥30min 时在下一次调用捎带 `handle_long_running`（同一句柄重复提醒间隔
+   ≥30min；纯本地账本检查，绝不探测/唤醒机器——句柄的机器被 parked 期间照常按
+   账本报告，重连后由死亡事件纠正；句柄终结即清提醒记忆）
 6. **重连语义 = 方案 A（透明惰性重连）**：工作操作命中已断开机器时走既有
    AD-028 自愈路径（ensureAlive probe→重建 / ensureConnected 拨号）无感恢复；
    `machine_connect(name)` 显式预热/重连（unpark + master 重建，立即回
@@ -1837,7 +1840,9 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   （19→21），machine_connect 即 unpark + master 重建；⑤ 工作操作透明惰性
   重连（方案 A，AD-028 路径不变）；⑥ runEvents 重连指数退避 2s→60s 封顶
   （顺带修复连接风暴）；⑦ status shells 行/async_list 会话伪行带
-  idle_seconds
+  idle_seconds；⑧ 长运行句柄提醒：RUNNING 账本行 ≥30min → audit
+  `handle_long_running` 经 piggyback 送达（同句柄间隔 ≥30min；本地账本
+  only，零探测——与 ruling 3 的不唤醒契约一致）
 - 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
   internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
   machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/

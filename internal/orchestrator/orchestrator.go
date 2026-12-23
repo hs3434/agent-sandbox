@@ -121,6 +121,8 @@ type Orchestrator struct {
 	machineConn     machineConnFace                                          // connect/disconnect face (nil = no ssh machines)
 	machineUsed     map[string]time.Time                                     // machine idle clock: last work touch (AD-041)
 	machineInflight map[string]int                                           // machines with work in flight (sweep skips; hard guard vs goroutine races)
+	notifiedMu      sync.Mutex                                               // notifiedHandles guard (sweep goroutine only, but tests race it)
+	notifiedHandles map[string]time.Time                                     // handle_id → last long-run alert (≥30min spacing, AD-041 ruling 5)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -160,10 +162,10 @@ func New(deps Deps) (*Orchestrator, error) {
 		machineConn:     deps.MachineConn,
 		machineUsed:     map[string]time.Time{},
 		machineInflight: map[string]int{},
-		ensureDeploy:    deps.EnsureDeployed,
-		sessCtx:         sessCtx,
-		sessCtxCancel:   sessCancel,
-		pullCache:       map[string]time.Time{},
+		notifiedHandles: map[string]time.Time{}, ensureDeploy: deps.EnsureDeployed,
+		sessCtx:       sessCtx,
+		sessCtxCancel: sessCancel,
+		pullCache:     map[string]time.Time{},
 	}
 	o.reconcileHandles(deps.Backend)
 	o.startCaptureSweep()
@@ -370,6 +372,7 @@ func (o *Orchestrator) startMachineIdleSweep() {
 		defer t.Stop()
 		for {
 			o.machineIdlePass(o.machineIdle, time.Now())
+			o.longRunNotifyPass(time.Now())
 			select {
 			case <-o.sessCtx.Done():
 				return
@@ -377,6 +380,51 @@ func (o *Orchestrator) startMachineIdleSweep() {
 			}
 		}
 	}()
+}
+
+// longRunNotifyMinGap is the repeat-reminder spacing for the same running
+// handle (AD-041 ruling 5): an alert at 30min, then at most one more per
+// 30min while the handle keeps running.
+const longRunNotifyMinGap = 30 * time.Minute
+
+// longRunNotifyPass emits one audit event per RUNNING ledger handle that has
+// been running ≥30min (spaced ≥30min per handle) — delivered to the agent
+// via piggyback on its next call ("you still have work in flight").
+// LOCAL-LEDGER ONLY: no machine is probed or woken (the idle sweep's
+// do-not-disturb contract holds; a handle whose machine is parked keeps
+// reporting from the ledger until the next reconnection corrects it).
+func (o *Orchestrator) longRunNotifyPass(now time.Time) {
+	rows, err := o.store.ListAllHandles()
+	if err != nil {
+		return
+	}
+	o.notifiedMu.Lock()
+	defer o.notifiedMu.Unlock()
+	for _, h := range rows {
+		if h.State != store.HandleRunning {
+			delete(o.notifiedHandles, h.ID) // terminal: spacing memory no longer needed
+			continue
+		}
+		created, perr := time.Parse(time.RFC3339, h.CreatedAt)
+		if perr != nil {
+			continue
+		}
+		runFor := now.Sub(created)
+		if runFor < longRunNotifyMinGap {
+			continue
+		}
+		if last, seen := o.notifiedHandles[h.ID]; seen && now.Sub(last) < longRunNotifyMinGap {
+			continue
+		}
+		o.notifiedHandles[h.ID] = now
+		env := string(h.EnvID)
+		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
+			env = env[i+1:]
+		}
+		o.auditEvent(o.idFor(env), "", "handle_long_running",
+			fmt.Sprintf("handle_id=%s running_minutes=%d cmd=%q (per local ledger; async_read for the capture tail, async_kill if unwanted)",
+				h.ID, int(runFor.Minutes()), tailStr(h.Cmd, 50)))
+	}
 }
 
 // startCaptureSweep launches the docker-axis capture sweep (task 472d263d,// D-38): boot + every 30min, <work_home>/.outputs/*.log older than the
