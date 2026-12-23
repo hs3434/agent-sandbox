@@ -834,9 +834,10 @@ func TestLongRunNotifyOfflineRowsSilent(t *testing.T) {
 		t.Fatalf("alerts = %v, want only the running row (offline row structurally silent)", got)
 	}
 
-	// wake: rows_reonline then the reconcile flips the dead row — it must
-	// never alert even after coming back online (it left the running set)
-	_, _ = orch.store.MarkMachineOnline(orch.idFor("m1"))
+	// wake: the reconcile flips the dead row (no online flip exists —
+	// ruling 2) — it must never alert even after coming back (it left the
+	// running set)
+	_ = orch.store.MarkHandleRunning("cp-frozen")
 	_ = orch.store.MarkHandleDead("cp-frozen", "exited(0)")
 	orch.longRunNotifyPass(now.Add(time.Second))
 	rows, _ = bus.Query(audit.Query{Tenant: "local", Limit: 20})
@@ -874,14 +875,12 @@ func TestMachineDisconnectFlipsRowsOffline(t *testing.T) {
 		t.Fatalf("row state after disconnect = %q, want offline", h.State)
 	}
 	// the flip precedes the channel drop: fakeMachineConn records the
-	// disconnect, and the audit trail carries rows_offline (checked via
-	// the count honesty in MarkMachineOffline's return path)
-	if n, err := orch.store.MarkMachineOnline(orch.idFor("m1")); err != nil || n != 0 {
-		t.Fatalf("MarkMachineOnline must be a no-op now: n=%d err=%v", n, err)
-	}
+	// disconnect, and the audit trail carries rows_offline. There is no
+	// online flip to assert (ruling 2): offline is the resting state until
+	// a wake's reconcile sets exact truth.
 	h2, _ := orch.store.GetHandle("cp-x")
 	if h2.State != store.HandleOffline {
-		t.Fatalf("no-op online left the row mutated: %q", h2.State)
+		t.Fatalf("offline must be the resting state after disconnect: %q", h2.State)
 	}
 }
 

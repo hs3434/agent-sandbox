@@ -344,16 +344,10 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 		res["error"] = err.Error()
 		return res, err // fail-loud: the tool face surfaces the reason
 	}
-	// rows → running BEFORE the reconcile: the channel is back, the frozen
-	// set becomes reconcilable again (offline rows are invisible to the
-	// reconcile otherwise). The reconcile then pulls each to real truth —
-	// alive stays running, dead flips with its exit, unresolvable flips
-	// back offline (Q4: no liveness bets on failed probes).
-	envID := o.idFor(machine)
-	if n, err := o.store.MarkMachineOnline(envID); err == nil && n > 0 {
-		o.auditEvent(envID, "process_event", "rows_reonline",
-			fmt.Sprintf("machine=%s rows=%d (channel restored; reconcile pulling truth)", machine, n))
-	}
+	// NO online flip (ruling 2, 2026-12-23): the flip asserted running
+	// with no evidence. The reconcile reads offline rows directly and
+	// sets exact truth per row; if it cannot reach the daemon the rows
+	// STAY offline (truth frozen until a later wake/bridge-up retries).
 	// parked-wake reconcile (AD-041 ruling 1 closed loop): the parked window
 	// missed death pushes — now that the channel is active again, pull the
 	// machine's rows to daemon truth. The daemon may be GONE though (killed
@@ -626,11 +620,12 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 					fmt.Sprintf("machine=%s rows=%d (idle disconnect; truth frozen until the next wake)", name, n2))
 			}
 			if err := o.machineConn.Disconnect(name); err != nil {
-				// disconnect raced/failed: retract the offline flip —
-				// the channel is still there, the rows may genuinely be live
-				if _, e := o.store.MarkMachineOnline(envID); e == nil {
-					o.auditEvent(envID, "process_event", "rows_reonline", fmt.Sprintf("machine=%s (disconnect failed; channel still up)", name))
-				}
+				// disconnect raced/failed: rows come OUT of offline via a
+				// reconcile (the channel is provably still there — daemon
+				// reachable), never via the deleted online flip (ruling 2).
+				// Own goroutine: we hold the gate's W-lock here; the
+				// reconcile takes the same gate.
+				go o.reconcileMachineRows(o.sessCtx, name, nil)
 				return
 			}
 			n++

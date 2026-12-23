@@ -102,7 +102,8 @@ var wakeHook func(machine string) // parked→awake transition: offline rows →
 // channelDown/channelUp are the REMOTE-liveness flips (Q2 ruling 2026-12-23,
 // package-level for the same reason): the events bridge lost/recovered on
 // its own — the remote went dark or came back. Orchestrator-owned ledger
-// flips (rows_offline / rows_reonline), wired once at compose.
+// flip (rows_offline at bridge death; bridge-up and work-op wakes trigger
+// reconciles), wired once at compose.
 var (
 	channelDown func(machine, why string)
 	channelUp   func(machine, why string)

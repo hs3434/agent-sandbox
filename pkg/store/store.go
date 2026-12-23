@@ -257,16 +257,10 @@ func (s *Store) MarkMachineOffline(envID resource.ResourceID) (int64, error) {
 	return n, nil
 }
 
-// MarkMachineOnline was the "wake flips frozen rows to running" half-step
-// (REMOVED, operator ruling 2026-12-23): the flip asserted running with no
-// evidence — if the daemon query succeeds the reconcile sets exact truth
-// per row, and if it fails the rows STAY offline. Now a no-op kept for the
-// call sites' shape: wake paths just reconcile.
-func (s *Store) MarkMachineOnline(envID resource.ResourceID) (int64, error) {
-	// superseded no-op (see above) — the old UPDATE body is gone; the
-	// reconcile is the only writer of post-wake row state.
-	return 0, nil
-}
+// (MarkMachineOnline was deleted - operator ruling 2026-12-23: the
+// offline-to-running flip asserted state with no evidence. Wake paths
+// reconcile; the store's row-state writers are MarkMachineOffline and
+// MarkHandleRunning/Offline/Dead.)
 
 // MarkHandleOffline flips one row to offline (reconcile couldn't resolve
 // its truth: daemon unreachable, probe failed, or no oracle — "truth

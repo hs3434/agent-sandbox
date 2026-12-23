@@ -101,7 +101,7 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 			m.hotRemove(name) // mask the name in the orchestrator's routing view
 		}
 		removed++
-		log.Printf("hot-reload: machine %q disconnected (declaration removed; remote companion left in place, re-declare re-adopts)", name)
+		log.Printf("hot-reload: machine %q disconnected (declaration removed; remote companion left in place, re-declare re-deploys)", name)
 	}
 	// added + changed: walk the new declaration
 	for name, mcfg := range cfg.Machines {

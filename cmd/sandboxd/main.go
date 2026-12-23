@@ -242,12 +242,12 @@ func main() {
 	// re-declare re-adds)
 	sup.hotAdd = orch.HotAdd
 	sup.hotRemove = func(name string) { orch.HotAdd(name, nil) }
+	// wakeHook (ruling 2, 2026-12-23): a work-op wake means RECONCILE —
+	// there is no online flip (that asserted running with no evidence).
+	// Own goroutine: the hook fires inside a work op holding the machine's
+	// gate R-lock, and the reconcile takes the same gate.
 	wakeHook = func(machine string) {
-		envID := orch.IDFor(machine)
-		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {
-			orch.AuditEvent(envID, "process_event", "rows_reonline",
-				fmt.Sprintf("machine=%s rows=%d (work-op wake; daemon truth rides death events / next reconcile)", machine, n))
-		}
+		go orch.ReconcileMachine(context.Background(), machine)
 	}
 	// remote-liveness flips (Q2 ruling): when the events bridge dies on its
 	// own the REMENT is offline — flip the machine's rows offline under the
@@ -265,18 +265,12 @@ func main() {
 		}
 	}
 	channelUp = func(machine, why string) {
-		envID := orch.IDFor(machine)
-		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {
-			orch.AuditEvent(envID, "process_event", "rows_reonline",
-				fmt.Sprintf("machine=%s rows=%d (%s)", machine, n, why))
-		}
-		// THIS hook is the reconcile's natural trigger (live-caught race):
-		// machine_connect's inline reconcile can run BEFORE the bridge
-		// recovers — sessions.list fails, rows land offline, and this up
-		// hook then flips them running with nobody pulling truth after.
-		// The bridge being up is exactly "daemon reachable" — reconcile
-		// now, on its own goroutine (synchronous call from the events
-		// goroutine would deadlock on the pump-routed reply).
+		// bridge-up = daemon reachable = the reconcile's natural trigger
+		// (live-caught race: machine_connect's inline reconcile can run
+		// BEFORE the bridge recovers — when it finds rows unreachable they
+		// stay offline, and THIS is the retry). Own goroutine: fired from
+		// the events goroutine, a synchronous call would deadlock on the
+		// pump-routed reply.
 		go func() {
 			orch.ReconcileMachine(context.Background(), machine)
 		}()
