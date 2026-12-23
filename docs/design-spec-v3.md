@@ -1893,7 +1893,21 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   句柄表认 = 按它说的算，**不认 = unmanaged = dead(exit_unknown)**（绝不
   伪造 exited(0)）；daemon 不可达 → 行保持 offline 下次唤醒重试；
   probePgidCmd/probe 执行路径代码移除，真值链从三级收敛为两级
-  （daemon 表 / offline-等重试）；
+  （daemon 表 / offline-等重试）
+- 修订（2026-12-23 真机对抗轮）: ㉖ **M6 fail-fast 宽限重试**——connect 时
+  事件桥从 park 醒来先拨号占住 single-flight 槽，对账的 sessions.list
+  拨号被秒拒（"dial in flight"），曾把这一瞬态误读为"daemon 不可达"
+  而跳过裁定；按 M6 契约（调用者重试复用赢者连接）加一次 2s 宽限重试；
+  ㉗ **manager 随连接回归**——machine_connect 是人的路径：对账发现
+  daemon 不在就触发 ensureDeploy 重建管理器，仍不可达 → 行诚实翻
+  offline 等下次唤醒（绝不假 alive）；㉘ **周期对账安全网**——裁定触发
+  此前全是连接边沿事件，桥静默死亡时 RUNNING 行失去一切真值路径；
+  生命周期心跳每 2 分钟一次后台对账（仅 RUNNING 行；OFFLINE 冻结按
+  裁定 3；PARKED 机器跳过）；㉙ **终态词表四态全解析**——daemon 侧
+  exit_unknown（未看护死亡，D-21）此前不匹配 exited(/signaled 前缀被
+  误读为 running，daemon 的终态裁定在平台侧永挂；现四态全映射。
+  另证：daemon 重启会按 PGID 存活收养孤儿（supervisor boot 重扫），
+  收养行报 running 是真值非陈旧——裁定正确性的基准场景）；
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
