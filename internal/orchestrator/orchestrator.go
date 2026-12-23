@@ -330,10 +330,18 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 }
 
 // reconcileMachineRows resolves one machine's RUNNING companion rows against
-// daemon truth (WaitHandle over the live channel). Resolved-dead rows flip
-// in the ledger + audit; unresolved stay running (D-21: never fabricate a
-// terminal state a maybe-live process refutes). The work gate ensures the
-// reconcile can't race a disconnect.
+// daemon truth after a parked wake (the parked window's missed death pushes
+// converge here). Truth sources, in order (boot reconcile semantics, D-21):
+//   - the daemon's handle table (sessions.list / ReconcileLedger): a row
+//     the daemon KNOWS alive stays running; a row the daemon knows dead
+//     carries its real exit
+//   - a row the daemon no longer knows (rotated out / pre-reinstall zombie):
+//     PGID existence probe on the machine — the honest question "is there
+//     still such a process?" (execFace); alive → stays running, gone →
+//     exit_unknown (never fabricated 0)
+//
+// Unresolved probes (dial failure etc.) leave rows running honestly; the
+// next wake retries. The work gate serializes against a disconnect.
 func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string) {
 	gate := o.machineGate(machine)
 	gate.RLock()
@@ -343,36 +351,102 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 	if err != nil {
 		return
 	}
-	be := o.backendFor(machine)
-	wh, ok := be.(interface {
-		WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
-	})
-	if !ok {
-		return
+	// daemon truth set (one round trip): handle_id → (state, exitCode)
+	known := map[string]container.Handle{}
+	if rl, ok := o.backendFor(machine).(interface {
+		ReconcileLedger(ctx context.Context) ([]map[string]any, error)
+	}); ok {
+		rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
+		list, lerr := rl.ReconcileLedger(rctx)
+		rcancel()
+		if lerr == nil {
+			for _, r := range list {
+				id, _ := r["handle_id"].(string)
+				if id == "" {
+					continue
+				}
+				st, _ := r["state"].(string)
+				code := -1
+				if strings.HasPrefix(st, "exited(") {
+					fmt.Sscanf(st, "exited(%d)", &code)
+				}
+				state := container.HandleRunning
+				if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") {
+					state = container.HandleDead
+				}
+				known[id] = container.Handle{ID: id, State: state, ExitCode: code}
+			}
+		}
 	}
+	ef, hasExec := o.backendFor(machine).(execFace)
+	resolvedCount := 0
 	for _, h := range rows {
 		if h.State != store.HandleRunning || h.ExeEnv != "companion" {
 			continue
 		}
-		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		got, perr := wh.WaitHandle(pctx, h.ID)
-		cancel()
-		if perr != nil || got == nil {
-			continue // unresolved: honest leave-running, next wake retries
+		if k, inDaemon := known[h.ID]; inDaemon {
+			if k.State != container.HandleRunning {
+				o.flipRowDead(envID, h.ID, k.ExitCode)
+				resolvedCount++
+			}
+			continue
 		}
-		if got.State != container.HandleRunning {
-			term := "exit_unknown"
-			if got.ExitCode >= 0 {
-				term = fmt.Sprintf("exited(%d)", got.ExitCode)
-			}
-			if got.ExitCode == 137 {
-				term = "signaled"
-			}
-			if err := o.store.MarkHandleDead(h.ID, term); err == nil {
-				o.auditEvent(envID, "process_event", "parked_wake_reconcile", h.ID+" "+term)
-			}
+		// daemon doesn't know the row: PGID existence probe (the process
+		// may predate the current daemon — e.g. machines re-imaged between
+		// ledger writes; the probe is the only honest oracle)
+		if !hasExec || h.PGID <= 0 {
+			continue // no probe available: honest leave-running
+		}
+		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		res, perr := ef.Exec(pctx, envID, o.probePgidCmd(machine, h.PGID), container.ExecOptions{Timeout: 15 * time.Second})
+		cancel()
+		if perr != nil {
+			continue // probe failed: honest leave-running, next wake retries
+		}
+		if res.ExitCode != 0 {
+			o.flipRowDead(envID, h.ID, -1) // gone: exit_unknown, never fabricated 0
+			resolvedCount++
 		}
 	}
+	if resolvedCount > 0 {
+		o.auditEvent(envID, "process_event", "parked_wake_reconcile",
+			fmt.Sprintf("resolved=%d machine=%s", resolvedCount, machine))
+	}
+}
+
+// flipRowDead marks a handle dead in the ledger + audit (reconcile tail).
+func (o *Orchestrator) flipRowDead(envID resource.ResourceID, handleID string, exitCode int) {
+	term := "exit_unknown"
+	if exitCode >= 0 {
+		term = fmt.Sprintf("exited(%d)", exitCode)
+	}
+	if exitCode == 137 {
+		term = "signaled"
+	}
+	if err := o.store.MarkHandleDead(handleID, term); err == nil {
+		o.auditEvent(envID, "process_event", "parked_wake_reconcile", handleID+" "+term)
+	}
+}
+
+// probePgidCmd renders the dialect-correct "does this PGID exist?" probe
+// (exit 0 = alive, nonzero = gone).
+func (o *Orchestrator) probePgidCmd(machine string, pgid int) string {
+	if _, osType := o.osTypeFor(machine); osType == "windows" {
+		return fmt.Sprintf("if (Get-Process -Id %d -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }", pgid)
+	}
+	return fmt.Sprintf("kill -0 %d 2>/dev/null", pgid)
+}
+
+// osTypeFor reads the machine's OS from its TargetInfo face ("" = unknown,
+// posix assumed — matching dialectFor's default).
+func (o *Orchestrator) osTypeFor(name string) (bool, string) {
+	if be, ok := o.backends[name]; ok {
+		if t, ok2 := be.(interface{ TargetInfo() (string, string) }); ok2 {
+			_, osType := t.TargetInfo()
+			return true, osType
+		}
+	}
+	return false, ""
 }
 
 // MachineDisconnect is the machine_disconnect tool face (AD-041): explicit
