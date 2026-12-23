@@ -41,13 +41,6 @@ func (m *remoteMachine) StartCompanion(ownerID string) {
 	m.cc = m.be.NewCompanionClient(m.name, ownerID)
 }
 
-// ParkedCached reports the parked flag from the local channel state (pure
-// memory, zero network). Machines without a companion channel are thin —
-// never parked. The notify pass's frozen-truth skip rides this.
-func (m *remoteMachine) ParkedCached() bool {
-	return m.cc != nil && m.cc.Parked()
-}
-
 // UnparkConnect is the machine_connect path (AD-041): lift the parked
 // suspension and dial the companion now (explicit reconnection — the one
 // place a parked machine is allowed to wake). Reports the fresh channel
@@ -91,10 +84,15 @@ func (m *remoteMachine) Disconnect() {
 // with it). No-op when not parked. Cache invalidated so the CompanionState
 // check inside the op re-probes fresh instead of serving the stale parked
 // fact for 5s.
+var wakeHook func(machine string) // parked→awake transition: offline rows → running (orchestrator-owned, package-level because the per-machine struct is constructed before the orchestrator exists)
+
 func (m *remoteMachine) wakeForWork() {
 	if m.cc != nil && m.cc.Parked() {
 		m.cc.Unpark()
 		m.InvalidateStateCache()
+		if wakeHook != nil {
+			wakeHook(m.name) // channel is back: frozen rows become reconcilable
+		}
 	}
 }
 
@@ -148,16 +146,6 @@ func (a *machineConnAdapter) Declared() []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// ParkedMachine reads the parked flag from the local cache (pure memory —
-// never dials; the notify pass's frozen-truth skip rides it).
-func (a *machineConnAdapter) ParkedMachine(name string) bool {
-	rm, ok := a.lookup(name)
-	if !ok {
-		return false
-	}
-	return rm.ParkedCached()
 }
 
 // ArmDeployer wires the unattended deploy pipeline for this machine

@@ -31,6 +31,14 @@ func IsExists(err error) bool {
 const (
 	HandleRunning = "running"
 	HandleDead    = "dead"
+	// HandleOffline marks rows whose machine connection is deliberately
+	// down (parked / idle-swept, AD-041 ruling 2026-12-23): truth is
+	// UNAVAILABLE, not absent — the process may or may not still be alive.
+	// Offline rows are exempt from the long-run notify (ruling 3: you
+	// cannot warn about work you cannot see) and from the idle sweep's
+	// busy re-check (their liveness is unknowable, not asserted); the
+	// parked-wake reconcile restores them to running or flips them dead.
+	HandleOffline = "offline"
 )
 
 // Handle is one ledger row: an async process started via shell_exec
@@ -230,6 +238,66 @@ func (s *Store) MarkHandleDead(id, reason string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("handle %q not found", id)
+	}
+	return nil
+}
+
+// MarkHandleOffline transitions a machine's running rows to offline (the
+// parked window: death pushes missed, truth frozen). One SQL statement —
+// the machine_disconnect / idle-sweep path flips the whole set atomically
+// BEFORE the connection drops. A row already terminal stays terminal.
+func (s *Store) MarkMachineOffline(envID resource.ResourceID) (int64, error) {
+	res, err := s.db.Exec(
+		`UPDATE handles SET state = 'offline'
+		 WHERE env_id = ? AND state = ?`, string(envID), HandleRunning)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// MarkMachineOnline restores a machine's offline rows to running when the
+// channel comes back (the parked-wake reconcile then pulls each to daemon
+// truth). Offline rows only — a row that died some other way is untouched.
+func (s *Store) MarkMachineOnline(envID resource.ResourceID) (int64, error) {
+	res, err := s.db.Exec(
+		`UPDATE handles SET state = ?
+		 WHERE env_id = ? AND state = ?`, HandleRunning, string(envID), HandleOffline)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// MarkHandleOffline flips one row to offline (reconcile couldn't resolve
+// its truth: daemon unreachable, probe failed, or no oracle — "truth
+// unavailable" is the honest assertion, never a liveness bet).
+func (s *Store) MarkHandleOffline(id string) error {
+	res, err := s.db.Exec(
+		`UPDATE handles SET state = 'offline' WHERE id = ? AND state IN (?, ?)`,
+		id, HandleRunning, HandleOffline)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("handle %q not found (or already terminal)", id)
+	}
+	return nil
+}
+
+// MarkHandleRunning restores one row from offline to running (the reconcile
+// found the process alive: daemon truth or a successful PGID probe).
+func (s *Store) MarkHandleRunning(id string) error {
+	res, err := s.db.Exec(
+		`UPDATE handles SET state = ? WHERE id = ? AND state = ?`,
+		HandleRunning, id, HandleOffline)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("handle %q not found (or not offline)", id)
 	}
 	return nil
 }

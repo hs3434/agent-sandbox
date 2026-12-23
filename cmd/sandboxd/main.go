@@ -226,11 +226,23 @@ func main() {
 	// the "default answer" of the machine_connect P1 reservation (AD-026).
 	// Sessions/handles/docker axis untouched; a broken config keeps the
 	// current one in charge.
-	// wire the real audit sink + idle-clock seed into the supervisor armed
-	// above (the early instance exists so the orchestrator's connection
-	// face can lock-view the machine set); hot-reload reuses the instance.
+	// wire the real audit sink + idle-clock seed + wake hook into the
+	// supervisor armed above (the early instance exists so the
+	// orchestrator's connection face can lock-view the machine set);
+	// hot-reload reuses the instance. The wake hook closes ruling 3's
+	// ledger loop: a work-op wake (not machine_connect) flips the
+	// machine's offline rows back to running — the frozen set must not
+	// outlive its parking, or the sweep's busy re-check (which counts
+	// running rows) would later re-park a machine holding live processes.
 	sup.auditRow = deployAudit
 	sup.seed = orch.MachineSeed
+	wakeHook = func(machine string) {
+		envID := orch.IDFor(machine)
+		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {
+			orch.AuditEvent(envID, "process_event", "rows_reonline",
+				fmt.Sprintf("machine=%s rows=%d (work-op wake; daemon truth rides death events / next reconcile)", machine, n))
+		}
+	}
 	startHotReload(*cfgPath, sup)
 
 	ctx := context.Background()

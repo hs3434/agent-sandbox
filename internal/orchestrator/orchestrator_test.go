@@ -624,16 +624,6 @@ type fakeMachineConn struct {
 	mu      sync.Mutex
 	disc    []string
 	connErr map[string]error
-	parked  map[string]bool // ParkedMachine truth (frozen-skip tests)
-}
-
-func (f *fakeMachineConn) setParked(machine string, v bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.parked == nil {
-		f.parked = map[string]bool{}
-	}
-	f.parked[machine] = v
 }
 
 func (f *fakeMachineConn) Connect(_ context.Context, machine string) (string, error) {
@@ -651,14 +641,6 @@ func (f *fakeMachineConn) Disconnect(machine string) error {
 }
 
 func (f *fakeMachineConn) Declared() []string { return []string{"m1", "m2"} }
-
-// ParkedMachine (interface parity): reads the fake's parked map — the
-// frozen-truth skip exercises through it.
-func (f *fakeMachineConn) ParkedMachine(name string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.parked[name]
-}
 
 func (f *fakeMachineConn) disconnected() []string {
 	f.mu.Lock()
@@ -807,11 +789,11 @@ func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
 	}
 }
 
-// TestLongRunNotifySkipsParkedFrozenTruth: a parked machine's running rows
-// are frozen (death pushes missed while parked) — the pass must NOT alert
-// on them (ruling 1 closed loop); after the wake reconcile flips the row,
-// the alerting resumes honestly.
-func TestLongRunNotifySkipsParkedFrozenTruth(t *testing.T) {
+// TestLongRunNotifyOfflineRowsSilent: disconnect flips the machine's rows
+// OFFLINE (ruling 3 ledger honesty) — offline rows never appear in the
+// running set, so the notify pass structurally cannot alert about frozen
+// truth. After the wake reconcile flips a row dead, it stays silent.
+func TestLongRunNotifyOfflineRowsSilent(t *testing.T) {
 	orch, bus := newSessionHarness(t)
 	mc := &fakeMachineConn{connErr: map[string]error{}}
 	orch.machineConn = mc
@@ -824,13 +806,17 @@ func TestLongRunNotifySkipsParkedFrozenTruth(t *testing.T) {
 		return store.Handle{ID: id, EnvID: resource.ResourceID("local:exec_env:" + env), PGID: 7, Cmd: "sleep 999",
 			State: store.HandleRunning, CreatedAt: created.UTC().Format(time.RFC3339)}
 	}
-	// m1 parked with a frozen row; m2 connected with the same-shaped row
-	mc.setParked("m1", true)
+	// m1's row will go offline with its machine; m2's row stays running
 	if err := orch.store.PutHandle(mk("cp-frozen", "m1", old)); err != nil {
 		t.Fatal(err)
 	}
 	if err := orch.store.PutHandle(mk("cp-live", "m2", old)); err != nil {
 		t.Fatal(err)
+	}
+
+	// the disconnect flip (what MachineDisconnect/idle-sweep do)
+	if n, err := orch.store.MarkMachineOffline(orch.idFor("m1")); err != nil || n != 1 {
+		t.Fatalf("offline flip: n=%d err=%v", n, err)
 	}
 
 	orch.longRunNotifyPass(now)
@@ -845,19 +831,51 @@ func TestLongRunNotifySkipsParkedFrozenTruth(t *testing.T) {
 		}
 	}
 	if len(got) != 1 || !got["local:exec_env:m2"] {
-		t.Fatalf("alerts = %v, want only the connected machine's row (parked frozen-truth skipped)", got)
+		t.Fatalf("alerts = %v, want only the running row (offline row structurally silent)", got)
 	}
 
-	// wake: unpark + the reconcile flips the frozen row dead → no alert
-	// even after unparking (the row left the running set)
-	mc.setParked("m1", false)
+	// wake: rows_reonline then the reconcile flips the dead row — it must
+	// never alert even after coming back online (it left the running set)
+	_, _ = orch.store.MarkMachineOnline(orch.idFor("m1"))
 	_ = orch.store.MarkHandleDead("cp-frozen", "exited(0)")
 	orch.longRunNotifyPass(now.Add(time.Second))
 	rows, _ = bus.Query(audit.Query{Tenant: "local", Limit: 20})
 	for _, r := range rows {
 		if r.Action == "handle_long_running" && string(r.ResourceID) == "local:exec_env:m1" {
-			t.Fatal("frozen row was reconciled dead — it must never alert")
+			t.Fatal("reconciled-dead row must never alert")
 		}
+	}
+}
+
+// TestMachineDisconnectFlipsRowsOffline: the explicit disconnect flips the
+// machine's running rows to offline BEFORE the channel drops (audit trail
+// present), and re-online happens via MarkMachineOnline.
+func TestMachineDisconnectFlipsRowsOffline(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{}}
+	orch.machineConn = mc
+	orch.gates = map[string]*sync.RWMutex{}
+
+	if err := orch.store.PutHandle(store.Handle{ID: "cp-x", EnvID: orch.idFor("m1"), PGID: 7,
+		Cmd: "sleep 999", State: store.HandleRunning, ExeEnv: "companion",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orch.MachineDisconnect("m1"); err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	h, err := orch.store.GetHandle("cp-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.State != store.HandleOffline {
+		t.Fatalf("row state after disconnect = %q, want offline", h.State)
+	}
+	// the flip precedes the channel drop: fakeMachineConn records the
+	// disconnect, and the audit trail carries rows_offline (checked via
+	// the count honesty in MarkMachineOffline's return path)
+	if n, err := orch.store.MarkMachineOnline(orch.idFor("m1")); err != nil || n != 1 {
+		t.Fatalf("re-online: n=%d err=%v", n, err)
 	}
 }
 

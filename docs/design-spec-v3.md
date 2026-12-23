@@ -1869,17 +1869,26 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   running 行（扫描与断开之间的 spawn 竞争窗口关闭）；带 running 句柄的机器
   永不 parked、idle 钟重启；⑬ **queue-then-wake**——每机器一把工作闸门
   （RWMutex）：工作操作持 R 锁全程，清扫断开取 W 锁——断开等在飞操作完成，
-  断开后排队的工作操作经 wakeForWork 自愈；⑭ **长运行提醒 parked 冻结跳过**
-  ——parked 机器的账本行是冻结真值（死亡推送收不到），对其报"运行 40 分钟"
-  是噪音：pass 跳过 parked 机器的行（ParkedMachine 纯缓存读，零拨号），
-  machine_connect 唤醒时先对账（reconcileMachineRows：WaitHandle 逐行拉
-  daemon 真值，resolved-dead 翻账 + audit，未解析保持 running 的 D-21 诚实），
-  幸存行随后诚实告警；⑮ **声明时播种空闲钟**（自复审修复：从未使用的机器
-  照样老化——"声明即最闲"，boot + hot-reload 都播）；⑯ **async 不再计数**
-  ——async busy-ness 完全归账本真值（PutHandle 失败不再泄漏"永久忙碌"钉死；
-  blocking 括号 defer 化，所有提前返回结构保证退出）；⑰ supervisor
-  backends map 加锁（reloadPass 写 vs status/sweep 读——Go map 并发读写
-  是 fatal crash），supervisor 复用单一实例（audit + seed 后接）
+  断开后排队的工作操作经 wakeForWork 自愈；⑭ 长运行提醒的冻结真值问题
+  （第三轮 ⑱ offline 状态取代 parked 跳过方案）；⑮ **声明时播种空闲钟**
+  （自复审修复：从未使用的机器照样老化——"声明即最闲"，boot + hot-reload
+  都播）；⑯ **async 不再计数**——async busy-ness 完全归账本真值
+  （PutHandle 失败不再泄漏"永久忙碌"钉死；blocking 括号 defer 化，所有
+  提前返回结构保证退出）；⑰ supervisor backends map 加锁（reloadPass 写
+  vs status/sweep 读——Go map 并发读写是 fatal crash），supervisor 复用
+  单一实例（audit + seed 后接）
+- 修订（2026-12-23 第三轮，操作者四问）: ⑱ **账本 offline 状态**——
+  断联时（machine_disconnect / 空闲清扫）该机器的 RUNNING 行**先翻
+  `offline` 再断通道**（audit `rows_offline`）：账本断言"真值不可得"而非
+  "running"；offline 行结构性退出长运行提醒（看不到的工作不告警）和清扫
+  busy 复核（不可知 ≠ 忙碌）；唤醒（machine_connect 或任意工作操作的
+  wakeForWork 钩子）先 `rows_reonline` 翻回 running，再由对账拉到真值；
+  ⑲ **对账失败语义修正**（Q4）——daemon 不可达 / PGID 探测失败 = 真值
+  不可得 → 行翻 **offline**（下次唤醒重试），绝不"保持 running"（那是
+  赌博不是知识）；三级真值源：daemon 句柄表（sessions.list 一轮往返）→
+  PGID 存在性探测（dialect 正确）→ offline；probe 失败 ≠ 进程活着；
+  ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
+  完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
   internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
   machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/

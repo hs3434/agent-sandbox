@@ -41,9 +41,6 @@ type machineConnFace interface {
 	Connect(ctx context.Context, machine string) (string, error)
 	Disconnect(machine string) error
 	Declared() []string
-	// ParkedMachine reports the machine's parked flag from the LOCAL cache
-	// (no network). The notify pass uses it to skip frozen-truth machines.
-	ParkedMachine(name string) bool
 }
 
 // Deps wires the orchestrator (composition happens in cmd/sandboxd, I3).
@@ -93,9 +90,6 @@ type Deps struct {
 		Connect(ctx context.Context, machine string) (string, error)
 		Disconnect(machine string) error
 		Declared() []string
-		// ParkedMachine: local-cache parked flag (no network) — the notify
-		// pass's frozen-truth skip rides it.
-		ParkedMachine(name string) bool
 	}
 	// SweepInterval is the lifecycle heartbeat (session TTL / machine idle
 	// / long-run notify passes, AD-041). 0 = 30s contract default; the
@@ -247,6 +241,20 @@ func (o *Orchestrator) machineSeed(name string) {
 // MachineSeed is the exported compose-face of machineSeed.
 func (o *Orchestrator) MachineSeed(name string) { o.machineSeed(name) }
 
+// IDFor exposes the tenant-scoped env id for a machine name (compose-side
+// wake hook bookkeeping).
+func (o *Orchestrator) IDFor(name string) resource.ResourceID { return o.idFor(name) }
+
+// Store exposes the ledger (compose-side wake hook: offline rows flip back
+// to running when a work op wakes a parked machine).
+func (o *Orchestrator) Store() *store.Store { return o.store }
+
+// AuditEvent lets the compose side emit ledger-honesty events on the same
+// bus the orchestrator uses (one audit voice, not two).
+func (o *Orchestrator) AuditEvent(id resource.ResourceID, action, verb, detail string) {
+	o.auditEvent(id, action, verb, detail)
+}
+
 // machineTouch records work activity on a machine (idle clock reset).
 // Every machine-routing work op calls this; status NEVER does (ruling 3:
 // observation must not wake the machine).
@@ -320,28 +328,39 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 		res["error"] = err.Error()
 		return res, err // fail-loud: the tool face surfaces the reason
 	}
+	// rows → running BEFORE the reconcile: the channel is back, the frozen
+	// set becomes reconcilable again (offline rows are invisible to the
+	// reconcile otherwise). The reconcile then pulls each to real truth —
+	// alive stays running, dead flips with its exit, unresolvable flips
+	// back offline (Q4: no liveness bets on failed probes).
+	envID := o.idFor(machine)
+	if n, err := o.store.MarkMachineOnline(envID); err == nil && n > 0 {
+		o.auditEvent(envID, "process_event", "rows_reonline",
+			fmt.Sprintf("machine=%s rows=%d (channel restored; reconcile pulling truth)", machine, n))
+	}
 	// parked-wake reconcile (AD-041 ruling 1 closed loop): the parked window
 	// missed death pushes — now that the channel is active again, pull the
-	// machine's running rows to daemon truth (boot reconcile's per-row
-	// probe, scoped to this machine). Failures leave rows running honestly.
+	// machine's rows to daemon truth (sessions.list + PGID probe, scoped to
+	// this machine). Unresolvable rows return to offline.
 	o.reconcileMachineRows(ctx, machine)
 	o.auditEvent(o.idFor(machine), "tool_call", "machine_connect", st)
 	return res, nil
 }
 
-// reconcileMachineRows resolves one machine's RUNNING companion rows against
-// daemon truth after a parked wake (the parked window's missed death pushes
+// reconcileMachineRows resolves one machine's frozen rows against daemon
+// truth after a parked wake (the parked window's missed death pushes
 // converge here). Truth sources, in order (boot reconcile semantics, D-21):
 //   - the daemon's handle table (sessions.list / ReconcileLedger): a row
 //     the daemon KNOWS alive stays running; a row the daemon knows dead
 //     carries its real exit
 //   - a row the daemon no longer knows (rotated out / pre-reinstall zombie):
 //     PGID existence probe on the machine — the honest question "is there
-//     still such a process?" (execFace); alive → stays running, gone →
+//     still such a process?" (execFace); alive → running, gone →
 //     exit_unknown (never fabricated 0)
 //
-// Unresolved probes (dial failure etc.) leave rows running honestly; the
-// next wake retries. The work gate serializes against a disconnect.
+// Q4 correction (operator, 2026-12-23): a FAILED probe is never evidence
+// of liveness — unresolved rows flip OFFLINE (truth unavailable), and the
+// next wake retries. "Leave running" was a bet, not knowledge.
 func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string) {
 	gate := o.machineGate(machine)
 	gate.RLock()
@@ -353,6 +372,7 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 	}
 	// daemon truth set (one round trip): handle_id → (state, exitCode)
 	known := map[string]container.Handle{}
+	daemonListOK := false
 	if rl, ok := o.backendFor(machine).(interface {
 		ReconcileLedger(ctx context.Context) ([]map[string]any, error)
 	}); ok {
@@ -360,6 +380,7 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 		list, lerr := rl.ReconcileLedger(rctx)
 		rcancel()
 		if lerr == nil {
+			daemonListOK = true
 			for _, r := range list {
 				id, _ := r["handle_id"].(string)
 				if id == "" {
@@ -379,38 +400,53 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 		}
 	}
 	ef, hasExec := o.backendFor(machine).(execFace)
-	resolvedCount := 0
+	resolved := 0
 	for _, h := range rows {
-		if h.State != store.HandleRunning || h.ExeEnv != "companion" {
-			continue
+		if h.ExeEnv != "companion" ||
+			(h.State != store.HandleRunning && h.State != store.HandleOffline) {
+			continue // terminal rows and other axes have nothing to reconcile
 		}
 		if k, inDaemon := known[h.ID]; inDaemon {
-			if k.State != container.HandleRunning {
+			// daemon knows the row: its answer IS the truth
+			if k.State == container.HandleRunning {
+				if h.State != store.HandleRunning {
+					_ = o.store.MarkHandleRunning(h.ID) // frozen row, process alive
+				}
+			} else {
 				o.flipRowDead(envID, h.ID, k.ExitCode)
-				resolvedCount++
+				resolved++
 			}
 			continue
 		}
-		// daemon doesn't know the row: PGID existence probe (the process
-		// may predate the current daemon — e.g. machines re-imaged between
-		// ledger writes; the probe is the only honest oracle)
+		if !daemonListOK {
+			// daemon unreachable: NO bet — offline (Q4: a failed round trip
+			// is never evidence of liveness)
+			_ = o.store.MarkHandleOffline(h.ID)
+			continue
+		}
+		// daemon answered but doesn't know the row: PGID existence probe
+		// (the process may predate the current daemon — e.g. machines
+		// re-imaged between ledger writes; the probe is the honest oracle)
 		if !hasExec || h.PGID <= 0 {
-			continue // no probe available: honest leave-running
+			_ = o.store.MarkHandleOffline(h.ID) // no oracle: truth unavailable
+			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		res, perr := ef.Exec(pctx, envID, o.probePgidCmd(machine, h.PGID), container.ExecOptions{Timeout: 15 * time.Second})
 		cancel()
-		if perr != nil {
-			continue // probe failed: honest leave-running, next wake retries
-		}
-		if res.ExitCode != 0 {
+		switch {
+		case perr != nil:
+			_ = o.store.MarkHandleOffline(h.ID) // probe failed: unavailable, not running
+		case res.ExitCode == 0:
+			_ = o.store.MarkHandleRunning(h.ID) // process alive
+		default:
 			o.flipRowDead(envID, h.ID, -1) // gone: exit_unknown, never fabricated 0
-			resolvedCount++
+			resolved++
 		}
 	}
-	if resolvedCount > 0 {
+	if resolved > 0 {
 		o.auditEvent(envID, "process_event", "parked_wake_reconcile",
-			fmt.Sprintf("resolved=%d machine=%s", resolvedCount, machine))
+			fmt.Sprintf("resolved=%d machine=%s", resolved, machine))
 	}
 }
 
@@ -466,10 +502,19 @@ func (o *Orchestrator) MachineDisconnect(machine string) (map[string]any, error)
 	if !declared {
 		return nil, fmt.Errorf("machine %q not declared (sandbox.yaml machines; status shows the ssh key)", machine)
 	}
+	// ledger honesty FIRST (ruling 3): the machine's running rows flip to
+	// OFFLINE before the channel drops — from this instant the ledger
+	// asserts "truth unavailable", not "running" (nothing can alert on or
+	// guard against rows whose state is unknowable)
+	envID := o.idFor(machine)
+	if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
+		o.auditEvent(envID, "process_event", "rows_offline",
+			fmt.Sprintf("machine=%s rows=%d (machine_disconnect; truth frozen until the next wake)", machine, n))
+	}
 	if err := o.machineConn.Disconnect(machine); err != nil {
 		return nil, err
 	}
-	o.auditEvent(o.idFor(machine), "", "machine_disconnected", "explicit machine_disconnect")
+	o.auditEvent(envID, "", "machine_disconnected", "explicit machine_disconnect")
 	return map[string]any{"machine": machine, "state": "disconnected",
 		"note": "work ops reconnect transparently (AD-028); machine_connect to re-pin now"}, nil
 }
@@ -510,7 +555,9 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	for _, name := range suspended {
 		// ledger truth re-checked UNDER the machine's work gate: the sweep
 		// and a fresh async spawn cannot interleave (ruling 2's queue side —
-		// the handle lands first, this re-check sees it, machine exempted)
+		// the handle lands first, this re-check sees it, machine exempted).
+		// OFFLINE rows are not busy rows: their truth is unknowable, the
+		// machine is still idle-eligible (they flip back at the next wake).
 		gate := o.machineGate(name)
 		gate.Lock()
 		if o.machineRunningHandles(name) > 0 {
@@ -518,9 +565,21 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 			gate.Unlock()
 			continue
 		}
+		// rows → offline BEFORE the channel drops (ruling 3: the ledger
+		// never asserts "running" about an unreachable truth)
+		envID := o.idFor(name)
+		if n2, err := o.store.MarkMachineOffline(envID); err == nil && n2 > 0 {
+			o.auditEvent(envID, "process_event", "rows_offline",
+				fmt.Sprintf("machine=%s rows=%d (idle disconnect; truth frozen until the next wake)", name, n2))
+		}
 		err := o.machineConn.Disconnect(name)
 		gate.Unlock()
 		if err != nil {
+			// disconnect raced/failed: the offline flip must retract —
+			// the channel is still there, the rows may genuinely be live
+			if _, e := o.store.MarkMachineOnline(envID); e == nil {
+				o.auditEvent(envID, "process_event", "rows_reonline", fmt.Sprintf("machine=%s (disconnect failed; channel still up)", name))
+			}
 			continue // adapter already disconnected / raced: honest skip
 		}
 		n++
@@ -577,52 +636,23 @@ func (o *Orchestrator) startMachineIdleSweep() {
 // 30min while the handle keeps running.
 const longRunNotifyMinGap = 30 * time.Minute
 
-// parkedMachines snapshots which declared machines are parked (pure cache
-// read — ParkedMachine never dials; the notify/sweep passes may call it
-// freely without violating the do-not-disturb contract). Machines with no
-// parked information (absent from the face) count as not-parked.
-func (o *Orchestrator) parkedMachines() map[string]bool {
-	out := map[string]bool{}
-	pf, ok := o.machineConn.(interface {
-		ParkedMachine(name string) bool
-	})
-	if !ok {
-		return out
-	}
-	for _, name := range o.machineConn.Declared() {
-		out[name] = pf.ParkedMachine(name)
-	}
-	return out
-}
-
 // longRunNotifyPass emits one audit event per RUNNING ledger handle that has
 // been running ≥30min (spaced ≥30min per handle) — delivered to the agent
 // via piggyback on its next call ("you still have work in flight").
-// PARKED FROZEN-TRUTH SKIP (operator ruling 1 closed loop): a parked
-// machine's rows are frozen (death pushes missed while parked) — alerting
-// "running 40min!" about likely-dead processes is noise. Parked machines'
-// rows are skipped; the wake path (machine_connect) reconciles the rows to
-// daemon truth FIRST, and only then do survivors alert honestly. The parked
-// check is a pure cache read (parkedMachines) — zero dialing, the sweep's
-// do-not-disturb contract holds. CompanionState is NEVER called here (it
-// probes disconnected-non-parked machines).
+// OFFLINE EXEMPTION (ruling 3, 2026-12-23): parked machines' rows are
+// flipped to LEDGER OFFLINE at disconnect time — they never appear in the
+// running set, so the pass structurally cannot alert about work whose truth
+// is frozen ("you cannot warn about work you cannot see"). No parked-state
+// probing at all: the pass is pure local ledger.
 func (o *Orchestrator) longRunNotifyPass(now time.Time) {
 	rows, err := o.store.ListRunningHandles()
 	if err != nil {
 		return
 	}
-	parked := o.parkedMachines()
 
 	o.notifiedMu.Lock()
 	defer o.notifiedMu.Unlock()
 	for _, h := range rows {
-		env := string(h.EnvID)
-		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
-			env = env[i+1:]
-		}
-		if parked[env] {
-			continue // parked machine: truth frozen — silence until the wake reconcile
-		}
 		created, perr := time.Parse(time.RFC3339, h.CreatedAt)
 		if perr != nil {
 			continue
@@ -635,7 +665,7 @@ func (o *Orchestrator) longRunNotifyPass(now time.Time) {
 			continue
 		}
 		o.notifiedHandles[h.ID] = now
-		o.auditEvent(o.idFor(env), "", "handle_long_running",
+		o.auditEvent(o.idFor(lastSeg(string(h.EnvID))), "", "handle_long_running",
 			fmt.Sprintf("handle_id=%s running_minutes=%d cmd=%q (async_read for the capture tail, async_kill if unwanted)",
 				h.ID, int(runFor.Minutes()), tailStr(h.Cmd, 50)))
 	}
