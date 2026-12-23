@@ -363,18 +363,18 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 
 // reconcileMachineRows resolves one machine's frozen rows against daemon
 // truth after a parked wake (the parked window's missed death pushes
-// converge here). Truth sources, in order (boot reconcile semantics, D-21):
-//   - the daemon's handle table (sessions.list / ReconcileLedger): a row
-//     the daemon KNOWS alive stays running; a row the daemon knows dead
-//     carries its real exit
-//   - a row the daemon no longer knows (rotated out / pre-reinstall zombie):
-//     PGID existence probe on the machine — the honest question "is there
-//     still such a process?" (execFace); alive → running, gone →
-//     exit_unknown (never fabricated 0)
+// converge here). ONE truth source (operator ruling 2026-12-23: the
+// companion server is the process manager — its handle table is the
+// manager's inventory, and what it doesn't recognize is unmanaged):
+//   - daemon knows the row alive → running
+//   - daemon knows the row dead → dead with its real exit
+//   - daemon doesn't know the row → dead(exit_unknown): unmanaged is dead
+//     for platform purposes. (The old PGID existence probe is GONE —
+//     "some process owns that PID" says nothing about OUR process; PID
+//     reuse would have lied "alive".)
 //
-// Q4 correction (operator, 2026-12-23): a FAILED probe is never evidence
-// of liveness — unresolved rows flip OFFLINE (truth unavailable), and the
-// next wake retries. "Leave running" was a bet, not knowledge.
+// daemon unreachable (sessions.list failed) → rows stay offline: no bet,
+// the next wake retries. Never a fabricated exited(0).
 func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string) {
 	gate := o.machineGate(machine)
 	gate.RLock()
@@ -413,7 +413,11 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 			}
 		}
 	}
-	ef, hasExec := o.backendFor(machine).(execFace)
+	if !daemonListOK {
+		// daemon unreachable: NO bet — rows stay/return offline, the next
+		// wake (bridge-up hook) retries. Nothing else to do here.
+		return
+	}
 	resolved := 0
 	for _, h := range rows {
 		if h.ExeEnv != "companion" ||
@@ -432,31 +436,11 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 			}
 			continue
 		}
-		if !daemonListOK {
-			// daemon unreachable: NO bet — offline (Q4: a failed round trip
-			// is never evidence of liveness)
-			_ = o.store.MarkHandleOffline(h.ID)
-			continue
-		}
-		// daemon answered but doesn't know the row: PGID existence probe
-		// (the process may predate the current daemon — e.g. machines
-		// re-imaged between ledger writes; the probe is the honest oracle)
-		if !hasExec || h.PGID <= 0 {
-			_ = o.store.MarkHandleOffline(h.ID) // no oracle: truth unavailable
-			continue
-		}
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		res, perr := ef.Exec(pctx, envID, o.probePgidCmd(machine, h.PGID), container.ExecOptions{Timeout: 15 * time.Second})
-		cancel()
-		switch {
-		case perr != nil:
-			_ = o.store.MarkHandleOffline(h.ID) // probe failed: unavailable, not running
-		case res.ExitCode == 0:
-			_ = o.store.MarkHandleRunning(h.ID) // process alive
-		default:
-			o.flipRowDead(envID, h.ID, -1) // gone: exit_unknown, never fabricated 0
-			resolved++
-		}
+		// daemon answered but doesn't recognize the row: UNMANAGED = DEAD
+		// (operator ruling: take the companion server's word — no PID
+		// probe, no liveness bets; exit_unknown, never a fabricated 0)
+		o.flipRowDead(envID, h.ID, -1)
+		resolved++
 	}
 	if resolved > 0 {
 		o.auditEvent(envID, "process_event", "parked_wake_reconcile",
@@ -476,15 +460,6 @@ func (o *Orchestrator) flipRowDead(envID resource.ResourceID, handleID string, e
 	if err := o.store.MarkHandleDead(handleID, term); err == nil {
 		o.auditEvent(envID, "process_event", "parked_wake_reconcile", handleID+" "+term)
 	}
-}
-
-// probePgidCmd renders the dialect-correct "does this PGID exist?" probe
-// (exit 0 = alive, nonzero = gone).
-func (o *Orchestrator) probePgidCmd(machine string, pgid int) string {
-	if _, osType := o.osTypeFor(machine); osType == "windows" {
-		return fmt.Sprintf("if (Get-Process -Id %d -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }", pgid)
-	}
-	return fmt.Sprintf("kill -0 %d 2>/dev/null", pgid)
 }
 
 // osTypeFor reads the machine's OS from its TargetInfo face ("" = unknown,
@@ -798,7 +773,7 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		var exitCode int
 		if h.ExeEnv == "companion" {
 			mc := o.backendFor(lastSeg(string(h.EnvID)))
-	if mc != nil {
+			if mc != nil {
 				if wh, ok := mc.(interface {
 					WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
 				}); ok {

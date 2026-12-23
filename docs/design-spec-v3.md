@@ -1886,7 +1886,14 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   ⑲ **对账失败语义修正**（Q4）——daemon 不可达 / PGID 探测失败 = 真值
   不可得 → 行翻 **offline**（下次唤醒重试），绝不"保持 running"（那是
   赌博不是知识）；三级真值源：daemon 句柄表（sessions.list 一轮往返）→
-  PGID 存在性探测（dialect 正确）→ offline；probe 失败 ≠ 进程活着；
+  PGID 存在性探测（dialect 正确）→ offline；probe 失败 ≠ 进程活着
+- 修订（2026-12-23 第五轮，操作者裁定）: ㉕ **真值单源 = companion server**
+  ——管理权在哪，真值就在哪：对账的 PGID 存在性探测**整个删除**（"某个
+  进程占着这个 PID"对我们没有任何证明力——PID 复用会谎报 alive）；daemon
+  句柄表认 = 按它说的算，**不认 = unmanaged = dead(exit_unknown)**（绝不
+  伪造 exited(0)）；daemon 不可达 → 行保持 offline 下次唤醒重试；
+  probePgidCmd/probe 执行路径代码移除，真值链从三级收敛为两级
+  （daemon 表 / offline-等重试）；
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
