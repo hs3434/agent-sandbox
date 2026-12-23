@@ -879,10 +879,11 @@ func TestMachineDisconnectFlipsRowsOffline(t *testing.T) {
 	}
 }
 
-// TestMachineIdleSweepRunningHandleExemptsUnderGate (ruling 1 + 2): a
-// machine with a RUNNING ledger row is a busy machine — never parked — and
-// the re-check happens under the machine's work gate so a spawn racing the
-// sweep cannot slip through the window between scan and disconnect.
+// TestMachineIdleSweepRunningHandleExemptsUnderGate (ruling 1 + Q1 single
+// decision point): a machine with a RUNNING ledger row is a busy machine —
+// never parked — and the whole decision (scan + disconnect) happens inside
+// the gate's W-lock, so a work op arriving mid-decision queues instead of
+// racing the scan-then-disconnect gap (the gap no longer exists).
 func TestMachineIdleSweepRunningHandleExemptsUnderGate(t *testing.T) {
 	orch, _ := newSessionHarness(t)
 	mc := &fakeMachineConn{connErr: map[string]error{}}
@@ -909,8 +910,8 @@ func TestMachineIdleSweepRunningHandleExemptsUnderGate(t *testing.T) {
 		t.Fatal("busy-exempt machine's idle clock must restart")
 	}
 
-	// gate serialization: a W-lock (sweep disconnect position) blocks the
-	// R-lock (work op) — queue-then-wake ordering exists
+	// Q1: the sweep holds the gate W-lock for the WHOLE decision — a work
+	// op's R-lock queues behind it (block-new-work lock, no re-check gap)
 	gate := orch.machineGate("m1")
 	gate.Lock()
 	locked := make(chan struct{})
@@ -920,7 +921,7 @@ func TestMachineIdleSweepRunningHandleExemptsUnderGate(t *testing.T) {
 	}()
 	select {
 	case <-locked:
-		t.Fatal("R-lock must queue behind the sweep's W-lock (ruling 2)")
+		t.Fatal("R-lock must queue behind the sweep's W-lock (block-new-work)")
 	case <-time.After(50 * time.Millisecond):
 		// expected: still waiting
 	}

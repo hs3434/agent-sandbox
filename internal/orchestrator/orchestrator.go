@@ -255,6 +255,10 @@ func (o *Orchestrator) AuditEvent(id resource.ResourceID, action, verb, detail s
 	o.auditEvent(id, action, verb, detail)
 }
 
+// MachineGate exposes a machine's work gate (compose-side remote-liveness
+// flips serialize against the sweep/reconcile through it).
+func (o *Orchestrator) MachineGate(name string) *sync.RWMutex { return o.machineGate(name) }
+
 // machineTouch records work activity on a machine (idle clock reset).
 // Every machine-routing work op calls this; status NEVER does (ruling 3:
 // observation must not wake the machine).
@@ -532,59 +536,62 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	if o.machineConn == nil {
 		return 0
 	}
-	suspended := make([]string, 0, 1)
-	o.mu.Lock()
-	for _, name := range o.machineConn.Declared() {
-		if o.machineInflight[name] > 0 {
-			continue // blocking op in flight (bracket truth)
-		}
-		if o.machineHasLiveSessionLocked(name) {
-			continue // a live session rides the connection — it keeps it
-		}
-		last, seen := o.machineUsed[name]
-		if !seen {
-			continue // never seeded nor touched (gate: seeded at declaration)
-		}
-		if now.Sub(last) < ttl {
-			continue
-		}
-		suspended = append(suspended, name)
-	}
-	o.mu.Unlock()
 	n := 0
-	for _, name := range suspended {
-		// ledger truth re-checked UNDER the machine's work gate: the sweep
-		// and a fresh async spawn cannot interleave (ruling 2's queue side —
-		// the handle lands first, this re-check sees it, machine exempted).
-		// OFFLINE rows are not busy rows: their truth is unknowable, the
-		// machine is still idle-eligible (they flip back at the next wake).
+	// ONE decision point (operator ruling 2026-12-23, Q1): the scan and the
+	// disconnect happen inside the machine's gate W-lock — the gate IS the
+	// block-new-work lock. A work op arriving mid-decision queues on the
+	// R-lock and self-heals via wakeForWork AFTER the disconnect; there is
+	// no scan→act gap left to re-check, so the re-check is gone.
+	for _, name := range o.machineConn.Declared() {
 		gate := o.machineGate(name)
-		gate.Lock()
-		if o.machineRunningHandles(name) > 0 {
-			o.machineTouch(name) // running async work: busy machine, restart its clock
-			gate.Unlock()
-			continue
-		}
-		// rows → offline BEFORE the channel drops (ruling 3: the ledger
-		// never asserts "running" about an unreachable truth)
-		envID := o.idFor(name)
-		if n2, err := o.store.MarkMachineOffline(envID); err == nil && n2 > 0 {
-			o.auditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine=%s rows=%d (idle disconnect; truth frozen until the next wake)", name, n2))
-		}
-		err := o.machineConn.Disconnect(name)
-		gate.Unlock()
-		if err != nil {
-			// disconnect raced/failed: the offline flip must retract —
-			// the channel is still there, the rows may genuinely be live
-			if _, e := o.store.MarkMachineOnline(envID); e == nil {
-				o.auditEvent(envID, "process_event", "rows_reonline", fmt.Sprintf("machine=%s (disconnect failed; channel still up)", name))
+		gate.Lock() // blocks new work for this machine until the decision lands
+		func() {
+			defer gate.Unlock()
+			o.mu.Lock()
+			if o.machineInflight[name] > 0 {
+				o.mu.Unlock()
+				return // blocking op in flight (bracket truth)
 			}
-			continue // adapter already disconnected / raced: honest skip
-		}
-		n++
-		o.auditEvent(o.idFor(name), "", "machine_idle_disconnected",
-			fmt.Sprintf("idle_seconds=%d window=%ds (machine_connect to resume; work ops reconnect transparently)", int(now.Sub(o.machineLastUsed(name)).Seconds()), int(ttl.Seconds())))
+			if o.machineHasLiveSessionLocked(name) {
+				o.mu.Unlock()
+				return // a live session rides the connection — it keeps it
+			}
+			last, seen := o.machineUsed[name]
+			o.mu.Unlock()
+			if !seen {
+				return // never seeded nor touched (gate: seeded at declaration)
+			}
+			if now.Sub(last) < ttl {
+				return
+			}
+			// ruling 1 inside the same lock: a RUNNING ledger row is a busy
+			// machine — live async work outliving the idle window never
+			// parks (the handle spawned before the lock closed the gate, so
+			// this read is race-free; a spawn wanting in queues)
+			if o.machineRunningHandles(name) > 0 {
+				o.machineTouch(name) // busy machine: restart its clock
+				return
+			}
+			// decision made UNDER the same lock that blocks new work: flip
+			// rows offline, drop the channel
+			envID := o.idFor(name)
+			if n2, err := o.store.MarkMachineOffline(envID); err == nil && n2 > 0 {
+				o.auditEvent(envID, "process_event", "rows_offline",
+					fmt.Sprintf("machine=%s rows=%d (idle disconnect; truth frozen until the next wake)", name, n2))
+			}
+			if err := o.machineConn.Disconnect(name); err != nil {
+				// disconnect raced/failed: retract the offline flip —
+				// the channel is still there, the rows may genuinely be live
+				if _, e := o.store.MarkMachineOnline(envID); e == nil {
+					o.auditEvent(envID, "process_event", "rows_reonline", fmt.Sprintf("machine=%s (disconnect failed; channel still up)", name))
+				}
+				return
+			}
+			n++
+			o.machineTouch(name) // the disconnect IS activity: start the idle clock fresh
+			o.auditEvent(o.idFor(name), "", "machine_idle_disconnected",
+				fmt.Sprintf("idle_seconds=%d window=%ds (machine_connect to resume; work ops reconnect transparently)", int(now.Sub(o.machineLastUsed(name)).Seconds()), int(ttl.Seconds())))
+		}()
 	}
 	return n
 }

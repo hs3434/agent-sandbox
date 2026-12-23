@@ -232,8 +232,8 @@ func main() {
 	// hot-reload reuses the instance. The wake hook closes ruling 3's
 	// ledger loop: a work-op wake (not machine_connect) flips the
 	// machine's offline rows back to running — the frozen set must not
-	// outlive its parking, or the sweep's busy re-check (which counts
-	// running rows) would later re-park a machine holding live processes.
+	// outlive its parking, or the sweep would later re-park a machine
+	// holding live processes.
 	sup.auditRow = deployAudit
 	sup.seed = orch.MachineSeed
 	wakeHook = func(machine string) {
@@ -241,6 +241,28 @@ func main() {
 		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {
 			orch.AuditEvent(envID, "process_event", "rows_reonline",
 				fmt.Sprintf("machine=%s rows=%d (work-op wake; daemon truth rides death events / next reconcile)", machine, n))
+		}
+	}
+	// remote-liveness flips (Q2 ruling): when the events bridge dies on its
+	// own the REMENT is offline — flip the machine's rows offline under the
+	// work gate (no interleave with the sweep or a reconcile). When the
+	// bridge recovers, flip them back — the daemon truth is reachable again
+	// (missed death events replay on re-subscribe / next reconcile).
+	channelDown = func(machine, why string) {
+		gate := orch.MachineGate(machine)
+		gate.Lock()
+		defer gate.Unlock()
+		envID := orch.IDFor(machine)
+		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
+			orch.AuditEvent(envID, "process_event", "rows_offline",
+				fmt.Sprintf("machine=%s rows=%d (%s)", machine, n, why))
+		}
+	}
+	channelUp = func(machine, why string) {
+		envID := orch.IDFor(machine)
+		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {
+			orch.AuditEvent(envID, "process_event", "rows_reonline",
+				fmt.Sprintf("machine=%s rows=%d (%s)", machine, n, why))
 		}
 	}
 	startHotReload(*cfgPath, sup)

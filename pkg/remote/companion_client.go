@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hs3434/agent-sandbox/pkg/companion"
@@ -57,6 +58,13 @@ type CompanionClient struct {
 	deadMu     sync.Mutex
 	eventsOnce sync.Once
 	stopEvents chan struct{}
+
+	// remote-liveness hooks (Q2 ruling 2026-12-23): atomic because fireDown/
+	// fireUp run on the events goroutine while wiring happens at compose.
+	// down = events-bridge transport loss (remote offline), up = first
+	// healthy round after a loss. Park/unpark never fires them.
+	onDown atomic.Value // func()
+	onUp   atomic.Value // func()
 
 	captureRetentionHours int    // D-38 sweep window, delivered via handshake (R3-1)
 	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
@@ -183,6 +191,30 @@ func (c *CompanionClient) setState(s, why string) {
 	c.state = s
 	c.lastErr = why
 	c.mu.Unlock()
+}
+
+// OnChannelDown/OnChannelUp register the REMOTE-LIVENESS callbacks (Q2
+// ruling 2026-12-23): the events bridge is the daemon's authoritative
+// heartbeat, so its transitions drive the platform's ledger offline/online
+// flips. down fires on transport loss (remote gone/offline — never on
+// park), up fires on the first healthy round after a loss. Platform-side
+// they flip the machine's frozen rows (offline at down, running at up).
+func (c *CompanionClient) OnChannelDown(fn func()) { c.onDown.Store(fn) }
+
+// OnChannelUp registers the bridge-recovery callback.
+func (c *CompanionClient) OnChannelUp(fn func()) { c.onUp.Store(fn) }
+
+// fireDown/fireUp invoke the hooks (nil-safe; never under c.mu).
+func (c *CompanionClient) fireDown() {
+	if fn, _ := c.onDown.Load().(func()); fn != nil {
+		fn()
+	}
+}
+
+func (c *CompanionClient) fireUp() {
+	if fn, _ := c.onUp.Load().(func()); fn != nil {
+		fn()
+	}
 }
 
 // fetchConn reads conn.json over the thin channel (ssh cat). The file is
@@ -434,6 +466,10 @@ func (c *CompanionClient) runEvents() {
 			req := &protocol.Request{ID: fmt.Sprintf("ev-%d", time.Now().UnixNano()), Method: "events"}
 			if err := protocol.WriteMessage(ec, req); err == nil {
 				backoff = 2 * time.Second // healthy round: reset the ladder
+				// remote is REACHABLE again (Q2): the bridge survived an
+				// outage and re-subscribed — platform flips frozen rows
+				// back online (truth retrievable once more)
+				c.fireUp()
 				// consume THIS conn's replies until death; each pushed line
 				// that names process.exited goes to the hook
 				c.pumpEvents(ec, ebr, req.ID, fn)
@@ -618,6 +654,12 @@ func (c *CompanionClient) drop(why error) {
 		delete(c.pending, id)
 	}
 	c.pendingMu.Unlock()
+	// remote-liveness signal (Q2 ruling): the bridge died on its own —
+	// the REMOTE went offline, nobody here chose to disconnect. The
+	// platform flips the machine's frozen rows to ledger-offline. Park
+	// does NOT go through drop (it nils the conn directly), so deliberate
+	// disconnects never double-fire this.
+	c.fireDown()
 }
 
 // ProtoError reports typed (policy) failures from the companion side —

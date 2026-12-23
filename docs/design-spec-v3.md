@@ -1889,6 +1889,17 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   PGID 存在性探测（dialect 正确）→ offline；probe 失败 ≠ 进程活着；
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
+- 修订（2026-12-23 第四轮，操作者两问）: ㉑ **单一决策点**（Q1）——清扫的
+  扫描与断开合并进闸门 W 锁内一次性完成（"扫描时上锁阻塞新任务"），
+  复核概念删除：锁内读到的账本即决策时刻真值，锁释放前通道已断、账本已
+  翻 offline，中间不存在"问完又有任务来"的窗口（新任务在 R 锁上排队，
+  断开后经 wakeForWork 自愈）；ruling 1 的 running 守卫同在锁内；
+  ㉒ **远端离线的账本诚实**（Q2）——不只服务端主动断开：companion 事件桥
+  **自己断掉**（远端掉电/断网）= 远端离线信号，`drop()` 触发
+  `OnChannelDown`（park 不走 drop，主动断开不会双触发）→ 平台在**工作闸门
+  锁内**翻 rows_offline（audit `rows_offline`）；桥自愈重订阅成功 =
+  `OnChannelUp` → rows_reonline（漏掉的死亡事件随重订阅/下次对账补齐）；
+  事件桥是 daemon 权威心跳，其断/连即远端存活事实源
 - 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
   internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
   machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/

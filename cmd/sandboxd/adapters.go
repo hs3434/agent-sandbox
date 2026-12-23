@@ -36,9 +36,22 @@ type remoteMachine struct {
 	deadHook    func(handleID string, terminal string)
 }
 
-// StartCompanion attaches the companion channel (T6 mode flip entry).
+// StartCompanion attaches the companion channel (T6 mode flip entry) and
+// wires the remote-liveness hooks (Q2): the events bridge's own death and
+// recovery drive the ledger flips — a remote that goes dark flips its rows
+// offline (truth unknowable), a remote that comes back flips them online.
 func (m *remoteMachine) StartCompanion(ownerID string) {
 	m.cc = m.be.NewCompanionClient(m.name, ownerID)
+	m.cc.OnChannelDown(func() {
+		if channelDown != nil {
+			channelDown(m.name, "events bridge lost (remote offline)")
+		}
+	})
+	m.cc.OnChannelUp(func() {
+		if channelUp != nil {
+			channelUp(m.name, "events bridge recovered (remote reachable)")
+		}
+	})
 }
 
 // UnparkConnect is the machine_connect path (AD-041): lift the parked
@@ -85,6 +98,15 @@ func (m *remoteMachine) Disconnect() {
 // check inside the op re-probes fresh instead of serving the stale parked
 // fact for 5s.
 var wakeHook func(machine string) // parked→awake transition: offline rows → running (orchestrator-owned, package-level because the per-machine struct is constructed before the orchestrator exists)
+
+// channelDown/channelUp are the REMOTE-liveness flips (Q2 ruling 2026-12-23,
+// package-level for the same reason): the events bridge lost/recovered on
+// its own — the remote went dark or came back. Orchestrator-owned ledger
+// flips (rows_offline / rows_reonline), wired once at compose.
+var (
+	channelDown func(machine, why string)
+	channelUp   func(machine, why string)
+)
 
 func (m *remoteMachine) wakeForWork() {
 	if m.cc != nil && m.cc.Parked() {
