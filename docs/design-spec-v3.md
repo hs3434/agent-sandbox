@@ -730,11 +730,23 @@ Agent 体验：从"不断尝试开新 powershell 试错"变为"status 瞥一眼 
    账本报告，重连后由死亡事件纠正；句柄终结即清提醒记忆）
 6. **重连语义 = 方案 A（透明惰性重连）**：工作操作命中已断开机器时走既有
    AD-028 自愈路径（ensureAlive probe→重建 / ensureConnected 拨号）无感恢复；
+   **parked 同样在工作调用时自愈**（AD-041 修订，2026-12-23 操作者裁定：parked
+   的价值在挡住后台探测/事件循环的重拨流量，不在门禁工作——thin 轴本来就自愈，
+   companion 轴的 wakeForWork 在每个工作入口先 unpark，两轴收敛）；
    `machine_connect(name)` 显式预热/重连（unpark + master 重建，立即回
    state）；`machine_disconnect(name)` 显式断开（busy 也可切——人的override；
    companion park + thin master exit，注册保留）。工具面 19 → 21（7 族），
    spec §4 的 machine_connect/disconnect 条件触发项兑现，触发条件 = 空闲
    断开机制落地
+
+**配置面（AD-041 修订，2026-12-23：可配置尽可配置）**：
+
+| 键 | 默认 | 语义 |
+|---|---|---|
+| `limits.session_idle_seconds` | 1800 | 会话空闲 TTL（busy 免疫） |
+| `limits.machine_idle_seconds` | 1800 | 机器空闲断开窗口 |
+| `limits.control_persist_seconds` | 跟随 machine_idle | **ControlMaster 留守 ≥ 空闲窗口**——ssh 自己的定时器绝不抢先于平台的空闲裁定（裁定：idle sweep 是唯一合法的提前行刑人）；显式正值可钉死（弱机可短）；负值 Validate 拒绝；60s 下限 |
+| `limits.sweep_interval_seconds` | 30 | 生命周期心跳（会话 TTL / 机器空闲 / 长运行提醒三 pass 共用一个 goroutine 一套节拍）；刚到期对象的回收延迟 ≤ 一个间隔 |
 
 **不当行为边界**：machine_disconnect 不杀远端伴生服务器进程（它是部署资产，
 生命周期归 deployer）；会话 TTL 不斩 busy 命令（超时归 shell_exec 的 timeout）；
@@ -1843,6 +1855,14 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   idle_seconds；⑧ 长运行句柄提醒：RUNNING 账本行 ≥30min → audit
   `handle_long_running` 经 piggyback 送达（同句柄间隔 ≥30min；本地账本
   only，零探测——与 ruling 3 的不唤醒契约一致）
+- 修订（2026-12-23，操作者三条裁定）: ⑨ **parked 在工作调用时自愈**——
+  parked 的价值是挡后台探测/事件循环的重拨，不是门禁工作（thin 本来就自愈，
+  companion 各工作入口 wakeForWork 先 unpark，两轴收敛；machine_connect 仍
+  是显式预热手段）；⑩ **ControlPersist ≥ machine_idle 窗口**——
+  ControlMaster 的 ssh 自毁定时器绝不抢先于平台的空闲裁定（idle sweep 是
+  唯一合法的提前行刑人）；`limits.control_persist_seconds` 显式可钉（弱机
+  可短），默认跟随 machine_idle（60s 下限）；⑪ **可配置尽可配置**——
+  `limits.sweep_interval_seconds`（默认 30s）开放生命周期心跳节拍
 - 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
   internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
   machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/

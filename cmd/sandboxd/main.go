@@ -100,6 +100,10 @@ func main() {
 			if err := remoteBe.Connect(t); err != nil {
 				log.Printf("machine %q connect failed (will retry lazily): %v", name, err)
 			}
+			// AD-041 revision: ControlMaster linger follows the platform's
+			// idle window (ssh's timer must never preempt the idle sweep's
+			// decision); explicit limits.control_persist_seconds pins it.
+			remoteBe.SetControlPersist(name, cfg.ResolveControlPersist(cfg.ResolveMachineIdle()))
 			rm := remoteMachine{be: remoteBe, name: name, axis: m.Axis()}
 			rm.StartCompanion("default")                                  // D-18 owner id (config surface in T10)
 			rm.cc.SetCaptureRetentionHours(cfg.ResolveCaptureRetention()) // D-38 knob delivery (handshake, R3-1)
@@ -170,6 +174,7 @@ func main() {
 		SessionIdle:           cfg.ResolveSessionIdle(),
 		MachineIdle:           cfg.ResolveMachineIdle(),
 		MachineConn:           mca,
+		SweepInterval:         cfg.ResolveSweepInterval(),
 		EnsureDeployed: func(ctx context.Context, machine, trigger string) error {
 			rm, ok := namedBackends[machine]
 			if !ok || rm == nil {

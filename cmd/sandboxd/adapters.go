@@ -64,14 +64,29 @@ func (m *remoteMachine) UnparkConnect(ctx context.Context) (string, error) {
 // thin → ControlMaster exit (registration KEPT — unlike the hot-reload
 // Disconnect, the machine stays declared; ensureAlive transparently
 // reconnects on the next work op); companion → the channel parks (no dials
-// from any path until machine_connect). Busy sessions are NOT cut: the
-// caller (orchestrator) checks session/handle liveness before sweeping;
-// the explicit machine_disconnect tool is the human override that may cut.
+// from background paths until work or machine_connect). Busy sessions are
+// NOT cut: the caller (orchestrator) checks session/handle liveness before
+// sweeping; the explicit machine_disconnect tool is the human override that
+// may cut.
 func (m *remoteMachine) Disconnect() {
 	if m.cc != nil {
 		m.cc.Park()
 	}
 	m.be.MasterExit(m.name)
+}
+
+// wakeForWork lifts the parked suspension for a WORK op (AD-041 revision,
+// operator ruling: parked must self-heal on tool calls — parking exists to
+// keep background probes/events from dialing, not to gate work; the thin
+// axis already self-healed via ensureAlive, so the companion side converges
+// with it). No-op when not parked. Cache invalidated so the CompanionState
+// check inside the op re-probes fresh instead of serving the stale parked
+// fact for 5s.
+func (m *remoteMachine) wakeForWork() {
+	if m.cc != nil && m.cc.Parked() {
+		m.cc.Unpark()
+		m.InvalidateStateCache()
+	}
 }
 
 // DisconnectForget is the hot-reload path (registration dropped): renamed
@@ -284,6 +299,7 @@ func (m *remoteMachine) nextIntent() int64 {
 // is the companion's, the ledger row is ours — write-ahead before return
 // (D-06 both axes, same recovery contract).
 func (m *remoteMachine) ExecAsync(ctx context.Context, id resource.ResourceID, cmd string) (*container.Handle, error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc == nil || m.CompanionState() != "active" {
 		// unattended lazy fallback (task e2994cbd, D-42): the companion is
 		// absent/stale on an opted-IN machine — deploy on demand, then let
@@ -344,6 +360,7 @@ func (m *remoteMachine) FileTail(ctx context.Context, path string, maxBytes int6
 	if m.cc == nil {
 		return nil, fmt.Errorf("machine %q: tail needs a companion channel", m.name)
 	}
+	m.wakeForWork()
 	ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	return m.cc.FileTailViaProtocol(ctx2, path, maxBytes)
@@ -355,6 +372,7 @@ func (m *remoteMachine) Kill(ctx context.Context, id resource.ResourceID, pid in
 	if m.cc == nil {
 		return fmt.Errorf("machine %q: kill needs a companion channel", m.name)
 	}
+	m.wakeForWork()
 	// address by handle (pid is the docker-axis vocabulary); the supervisor
 	// accepts pgid-addressed kills for cross-axis symmetry
 	ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -368,6 +386,7 @@ func (m *remoteMachine) WaitHandle(ctx context.Context, handleID string) (*conta
 	if m.cc == nil {
 		return &container.Handle{ID: handleID, State: container.HandleDead, ExitCode: -1}, nil
 	}
+	m.wakeForWork()
 	ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	res, err := m.cc.Call(ctx2, "wait", map[string]any{"handle_id": handleID})
@@ -414,6 +433,7 @@ func (m *remoteMachine) ReconcileLedger(ctx context.Context) ([]map[string]any, 
 }
 
 func (m *remoteMachine) Exec(ctx context.Context, id resource.ResourceID, cmd string, opts ...container.ExecOptions) (container.ExecResult, error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	var o container.ExecOptions
 	if len(opts) > 0 {
 		o = opts[0]
@@ -431,6 +451,7 @@ func (m *remoteMachine) Exec(ctx context.Context, id resource.ResourceID, cmd st
 // with an explicit thin fallback when the channel is down (D-18's heaviest
 // op never falls back silently; here the fallback IS the declared tier).
 func (m *remoteMachine) ReadFile(ctx context.Context, id resource.ResourceID, path string) (string, error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc != nil && m.CompanionState() == "active" {
 		txt, _, err := m.cc.FileReadViaProtocol(ctx, path)
 		if err == nil {
@@ -450,6 +471,7 @@ func (m *remoteMachine) ReadFile(ctx context.Context, id resource.ResourceID, pa
 }
 
 func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, path, content string) error {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc != nil && m.CompanionState() == "active" {
 		if _, err := m.cc.FileWriteViaProtocol(ctx, path, content); err == nil {
 			return nil
@@ -467,6 +489,7 @@ func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, p
 // engine lives in the server binary, there is no fallback that shells out
 // to rg/grep on the target anymore.
 func (m *remoteMachine) BuiltinSearch(ctx context.Context, _ resource.ResourceID, root, pattern, fileGlob string, limit int) (string, string, error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc == nil || m.CompanionState() != "active" {
 		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
 	}
@@ -479,6 +502,7 @@ func (m *remoteMachine) BuiltinSearch(ctx context.Context, _ resource.ResourceID
 
 // BuiltinListFiles is the files-mode twin over the companion RPC.
 func (m *remoteMachine) BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc == nil || m.CompanionState() != "active" {
 		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
 	}
@@ -492,6 +516,7 @@ func (m *remoteMachine) BuiltinListFiles(ctx context.Context, id resource.Resour
 // OpenSession starts a persistent remote shell (delegates to the backend;
 // machine name is already resolved by the orchestrator).
 func (m *remoteMachine) OpenSession(ctx context.Context, _ resource.ResourceID, shellCmd []string) (io.WriteCloser, io.Reader, func(), error) {
+	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	// ssh dialect expects the raw shell command; "/bin/sh" works for posix,
 	// the PowerShell line for windows
 	return m.be.OpenSession(ctx, m.name, strings.Join(shellCmd, " "))

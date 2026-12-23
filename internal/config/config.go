@@ -86,6 +86,44 @@ type Limits struct {
 	// machine_connect re-pins explicitly; status NEVER dials. 0 = default
 	// 1800s; negative rejected at Validate.
 	MachineIdleSeconds int `yaml:"machine_idle_seconds,omitempty"`
+	// ControlPersistSeconds is the per-machine ssh ControlMaster linger
+	// (AD-041 revision): 0 = follow machine_idle_seconds (the master must
+	// NEVER die of ControlPersist before the platform's idle window does —
+	// the platform is the policy owner); an explicit positive value pins
+	// it (shorter for weak machines, longer to amortize handshakes);
+	// negative rejected at Validate.
+	ControlPersistSeconds int `yaml:"control_persist_seconds,omitempty"`
+	// SweepIntervalSeconds is the lifecycle-sweep heartbeat (AD-041): the
+	// cadence of the session-TTL / machine-idle / long-run-notify passes.
+	// 0 = default 30s; negative rejected at Validate. Recovery lag for a
+	// just-expired object is at most one interval.
+	SweepIntervalSeconds int `yaml:"sweep_interval_seconds,omitempty"`
+}
+
+// ResolveSweepInterval is the single-hit resolution (I6): user value or the
+// 30s contract default.
+func (c *Config) ResolveSweepInterval() time.Duration {
+	if c.Limits.SweepIntervalSeconds > 0 {
+		return time.Duration(c.Limits.SweepIntervalSeconds) * time.Second
+	}
+	return 30 * time.Second
+}
+
+// ResolveControlPersist is the single-hit resolution (I6): explicit user
+// value ?: machine_idle window (ceil to seconds, min 60s). The invariant
+// this encodes (operator ruling 2026-12-23): ControlPersist must never
+// outlive... rather, must never DIE before the idle window — the idle
+// sweep is the only authorized early executioner (it owns the work-idle
+// decision); ssh's own timer must not preempt it.
+func (c *Config) ResolveControlPersist(machineIdle time.Duration) int {
+	if c.Limits.ControlPersistSeconds > 0 {
+		return c.Limits.ControlPersistSeconds
+	}
+	secs := int(machineIdle.Seconds())
+	if secs < 60 {
+		secs = 60 // floor: ssh masters need *some* linger to be useful
+	}
+	return secs
 }
 
 // ResolveCaptureRetention is the single-hit resolution (I6): user value or
@@ -168,6 +206,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.MachineIdleSeconds < 0 {
 		return fmt.Errorf("limits.machine_idle_seconds: negative means the timer starts in the past — the first sweep would drop every machine incl. busy ones; omit for the 30min default or set a positive window")
+	}
+	if c.Limits.ControlPersistSeconds < 0 {
+		return fmt.Errorf("limits.control_persist_seconds: negative has no meaning — omit to follow machine_idle_seconds (the default) or set a positive linger")
+	}
+	if c.Limits.SweepIntervalSeconds < 0 {
+		return fmt.Errorf("limits.sweep_interval_seconds: negative means the next sweep is already due — omit for the 30s default or set a positive cadence")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +

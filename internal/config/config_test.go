@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,6 +98,62 @@ func TestValidateBareMetal(t *testing.T) {
 
 // TestValidateAuditRetentionNegative: a negative audit window prunes the
 // future — rejected at startup, mirroring the capture retention rule.
+// ---- AD-041 revision knobs: control_persist / sweep_interval ----
+
+func TestResolveControlPersistFollowsIdleWindow(t *testing.T) {
+	// default: follows the idle window (never dies before the sweep decides)
+	c := &Config{}
+	if got := c.ResolveControlPersist(1800 * time.Second); got != 1800 {
+		t.Fatalf("ResolveControlPersist(default) = %d, want 1800 (follows machine_idle)", got)
+	}
+	// small idle window: 60s floor (a master needs some linger to be useful)
+	if got := c.ResolveControlPersist(10 * time.Second); got != 60 {
+		t.Fatalf("ResolveControlPersist(10s idle) = %d, want 60 (floor)", got)
+	}
+	// explicit pin wins (weak machine wants shorter)
+	c.Limits.ControlPersistSeconds = 60
+	if got := c.ResolveControlPersist(1800 * time.Second); got != 60 {
+		t.Fatalf("ResolveControlPersist(pinned 60) = %d, want 60", got)
+	}
+}
+
+func TestValidateNewIdleKnobs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) *Config {
+		path := filepath.Join(dir, "sandbox.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		key   string
+		value int
+	}{
+		{"session_idle_seconds", -1},
+		{"machine_idle_seconds", -5},
+		{"control_persist_seconds", -3},
+		{"sweep_interval_seconds", -2},
+	} {
+		body := fmt.Sprintf("storage:\n  work_home: %s\nlimits:\n  %s: %d\n", dir, tc.key, tc.value)
+		if err := write(body).Validate(); err == nil {
+			t.Fatalf("negative %s must be rejected at Validate", tc.key)
+		}
+	}
+	// sweep interval resolution: default 30s, positive value respected
+	c := write(fmt.Sprintf("storage:\n  work_home: %s\nlimits:\n  sweep_interval_seconds: 5\n", dir))
+	if got := c.ResolveSweepInterval(); got != 5*time.Second {
+		t.Fatalf("ResolveSweepInterval(5) = %v, want 5s", got)
+	}
+	if got := (&Config{}).ResolveSweepInterval(); got != 30*time.Second {
+		t.Fatalf("ResolveSweepInterval(default) = %v, want 30s", got)
+	}
+}
+
 func TestValidateAuditRetentionNegative(t *testing.T) {
 	c := &Config{Storage: Storage{WorkHome: "/srv/work_home"}}
 	c.Limits.AuditRetentionDays = -1

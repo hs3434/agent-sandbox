@@ -1328,14 +1328,22 @@ func (o *Orchestrator) sessionIdlePass(ttl time.Duration, now time.Time) int {
 	return len(victims)
 }
 
-// startSessionSweep ticks the session idle TTL (AD-041). 30s cadence —
-// well under half the smallest sane window, pure in-memory cost.
+// sweepHeartbeat is the lifecycle ticker cadence (AD-041 revision: config
+// surface, default 30s). Shared by every lifecycle pass — one goroutine.
+func (o *Orchestrator) sweepHeartbeat() time.Duration {
+	if o.sweepInterval > 0 {
+		return o.sweepInterval
+	}
+	return 30 * time.Second
+}
+
+// startSessionSweep ticks the session idle TTL (AD-041).
 func (o *Orchestrator) startSessionSweep() {
 	if o.sessionIdle <= 0 {
 		return
 	}
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		t := time.NewTicker(o.sweepHeartbeat())
 		defer t.Stop()
 		for {
 			o.sessionIdlePass(o.sessionIdle, time.Now())

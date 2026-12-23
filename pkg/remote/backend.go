@@ -32,9 +32,13 @@ const (
 	DefaultExecTimeout = 60 * time.Second
 	DefaultProbeTO     = 5 * time.Second  // round-trip zombie probe
 	DefaultConnectTO   = 15 * time.Second // master (re)build
-	ControlPersistSecs = 300              // master keepalive (Python parity)
-	DefaultSessionCap  = 4                // per-machine concurrent sessions (notice-soft, enforced in orchestrator)
-	defaultCodepage    = "936"            // GBK — Chinese Windows fallback (Python parity)
+	// DefaultControlPersist is the ControlMaster linger when no per-machine
+	// value is set (AD-041 revision: the compose root always derives it from
+	// machine_idle_seconds — the master must never self-destruct before the
+	// platform's idle window; this constant is only the fallback).
+	DefaultControlPersist = 1800
+	DefaultSessionCap     = 4     // per-machine concurrent sessions (notice-soft, enforced in orchestrator)
+	defaultCodepage       = "936" // GBK — Chinese Windows fallback (Python parity)
 )
 
 // Declared errors (I2: caller-enumerable).
@@ -66,10 +70,11 @@ type ExecResult struct {
 // machineState is one connected machine: master socket + encoding info +
 // session counter.
 type machineState struct {
-	target     Target
-	socketPath string
-	state      string // connected | disconnected | reconnecting (§4.3)
-	mu         sync.Mutex
+	target         Target
+	socketPath     string
+	state          string // connected | disconnected | reconnecting (§4.3)
+	controlPersist int    // ControlMaster linger seconds (AD-041 revision: derived from the idle window, never shorter than it unless pinned)
+	mu             sync.Mutex
 }
 
 // Backend is the ssh thin-mode data-plane implementation.
@@ -108,6 +113,26 @@ func (b *Backend) Capabilities() []resource.Capability {
 	return []resource.Capability{resource.CapShell, resource.CapFiles}
 }
 
+// SetControlPersist records the per-machine ControlMaster linger (AD-041
+// revision, operator ruling: ControlPersist must never fire before the
+// platform's machineUsed idle window — the idle sweep is the only
+// authorized early executioner). Called at declaration wiring with
+// config.ResolveControlPersist(machineIdle); Connect must happen after.
+func (b *Backend) SetControlPersist(name string, secs int) {
+	b.mu.Lock()
+	st := b.machines[name]
+	b.mu.Unlock()
+	if st == nil {
+		return
+	}
+	if secs <= 0 {
+		secs = DefaultControlPersist
+	}
+	st.mu.Lock()
+	st.controlPersist = secs
+	st.mu.Unlock()
+}
+
 // Connect registers + builds the ControlMaster for a declared machine.
 func (b *Backend) Connect(t Target) error {
 	if t.Name == "" || t.Host == "" {
@@ -117,7 +142,7 @@ func (b *Backend) Connect(t Target) error {
 		t.Port = 22
 	}
 	socket := filepath.Join(b.sockDir, t.Name+".sock")
-	st := &machineState{target: t, socketPath: socket, state: "disconnected"}
+	st := &machineState{target: t, socketPath: socket, state: "disconnected", controlPersist: DefaultControlPersist}
 	b.mu.Lock()
 	b.machines[t.Name] = st
 	b.mu.Unlock()
@@ -212,11 +237,21 @@ func (b *Backend) EnsureConnected(name string) error {
 }
 
 // masterUp builds/rebuilds the ControlMaster (transparent rebuild path).
+// ControlPersist is the per-machine linger recorded via SetControlPersist
+// (defaults to DefaultControlPersist; the compose root derives it from
+// machine_idle_seconds so ssh's own timer can never preempt the platform's
+// idle decision — operator ruling 2026-12-23).
 func (b *Backend) masterUp(st *machineState) error {
 	_ = b.masterExit(st) // clean any stale socket
+	st.mu.Lock()
+	persist := st.controlPersist
+	st.mu.Unlock()
+	if persist <= 0 {
+		persist = DefaultControlPersist
+	}
 	args := []string{
 		"-M", "-S", st.socketPath,
-		"-o", fmt.Sprintf("ControlPersist=%ds", ControlPersistSecs),
+		"-o", fmt.Sprintf("ControlPersist=%ds", persist),
 		"-o", "StrictHostKeyChecking=no",
 		"-o", "UserKnownHostsFile=/dev/null",
 		"-o", "BatchMode=yes",

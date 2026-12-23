@@ -91,6 +91,10 @@ type Deps struct {
 		Disconnect(machine string) error
 		Declared() []string
 	}
+	// SweepInterval is the lifecycle heartbeat (session TTL / machine idle
+	// / long-run notify passes, AD-041). 0 = 30s contract default; the
+	// ticker mode shares one goroutine regardless of the value.
+	SweepInterval time.Duration
 }
 
 // Orchestrator is the control-plane composition: one default backend (docker)
@@ -123,6 +127,7 @@ type Orchestrator struct {
 	machineInflight map[string]int                                           // machines with work in flight (sweep skips; hard guard vs goroutine races)
 	notifiedMu      sync.Mutex                                               // notifiedHandles guard (sweep goroutine only, but tests race it)
 	notifiedHandles map[string]time.Time                                     // handle_id → last long-run alert (≥30min spacing, AD-041 ruling 5)
+	sweepInterval   time.Duration                                            // lifecycle heartbeat cadence (0 = 30s; config surface AD-041 revision)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -162,7 +167,8 @@ func New(deps Deps) (*Orchestrator, error) {
 		machineConn:     deps.MachineConn,
 		machineUsed:     map[string]time.Time{},
 		machineInflight: map[string]int{},
-		notifiedHandles: map[string]time.Time{}, ensureDeploy: deps.EnsureDeployed,
+		notifiedHandles: map[string]time.Time{},
+		sweepInterval:   deps.SweepInterval, ensureDeploy: deps.EnsureDeployed,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
 		pullCache:     map[string]time.Time{},
@@ -368,7 +374,7 @@ func (o *Orchestrator) startMachineIdleSweep() {
 		return
 	}
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		t := time.NewTicker(o.sweepHeartbeat())
 		defer t.Stop()
 		for {
 			o.machineIdlePass(o.machineIdle, time.Now())

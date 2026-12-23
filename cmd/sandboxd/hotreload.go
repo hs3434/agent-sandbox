@@ -105,6 +105,7 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 		if err := m.remoteBe.Connect(t); err != nil {
 			log.Printf("hot-reload: machine %q connect failed (will retry lazily): %v", name, err)
 		}
+		m.remoteBe.SetControlPersist(name, cfg.ResolveControlPersist(cfg.ResolveMachineIdle()))
 		rm := remoteMachine{be: m.remoteBe, name: name, axis: mcfg.Axis()}
 		rm.StartCompanion("default")              // D-18 owner id
 		rm.cc.SetCaptureRetentionHours(retention) // D-38 knob delivery
