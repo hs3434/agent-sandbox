@@ -257,18 +257,15 @@ func (s *Store) MarkMachineOffline(envID resource.ResourceID) (int64, error) {
 	return n, nil
 }
 
-// MarkMachineOnline restores a machine's offline rows to running when the
-// channel comes back (the parked-wake reconcile then pulls each to daemon
-// truth). Offline rows only — a row that died some other way is untouched.
+// MarkMachineOnline was the "wake flips frozen rows to running" half-step
+// (REMOVED, operator ruling 2026-12-23): the flip asserted running with no
+// evidence — if the daemon query succeeds the reconcile sets exact truth
+// per row, and if it fails the rows STAY offline. Now a no-op kept for the
+// call sites' shape: wake paths just reconcile.
 func (s *Store) MarkMachineOnline(envID resource.ResourceID) (int64, error) {
-	res, err := s.db.Exec(
-		`UPDATE handles SET state = ?
-		 WHERE env_id = ? AND state = ?`, HandleRunning, string(envID), HandleOffline)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	// superseded no-op (see above) — the old UPDATE body is gone; the
+	// reconcile is the only writer of post-wake row state.
+	return 0, nil
 }
 
 // MarkHandleOffline flips one row to offline (reconcile couldn't resolve

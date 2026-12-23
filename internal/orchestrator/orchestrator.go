@@ -424,13 +424,13 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 			if strings.HasPrefix(st, "exited(") {
 				fmt.Sscanf(st, "exited(%d)", &code)
 			}
+			// verdict vocabulary (operator ruling 2026-12-23): daemon says
+			// running → running; ANYTHING ELSE is terminal → dead, judged
+			// exit_unknown (exited(N)/signaled(N) keep their real codes).
+			// No prefix-matching fall-through: an unrecognized string is
+			// never evidence of liveness.
 			state := container.HandleRunning
-			// terminal vocabulary (companion.Proc*): exited(N),
-			// signaled[(N)], and exit_unknown (died while unwatched —
-			// D-21's honest unknown). exit_unknown used to fall through
-			// as RUNNING (prefix match missed it): the daemon's terminal
-			// verdict kept reading alive forever.
-			if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") || st == "exit_unknown" {
+			if st != "running" {
 				state = container.HandleDead
 			}
 			known[id] = container.Handle{ID: id, State: state, ExitCode: code}
@@ -440,20 +440,10 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 
 	rows, known, ok := pull()
 	if !ok {
-		// M6 single-flight fail-fast ("dial in flight") is TRANSIENT by
-		// contract: on a connect, the events bridge waking from park races
-		// the reconcile's dial and the loser is rejected outright (live-
-		// caught 2026-12-23: reconcile_skipped while the daemon was fine —
-		// the bridge simply owned the dial slot). The contract says the
-		// caller retries and reuses the winner's conn: one short grace
-		// retry before any "unreachable" conclusion.
-		time.Sleep(2 * time.Second)
-		rows, known, ok = pull()
-	}
-	if !ok {
-		// daemon unreachable: restore the honest offline (MachineConnect
-		// already flipped the rows online), put the manager back if the
-		// caller offers it, retry ONCE; still failing → stay offline
+		// daemon unreachable: restore the honest offline (rows stay
+		// offline — NO online flip exists anymore, ruling 2), put the
+		// manager back if the caller offers it, retry ONCE; still
+		// failing → stay offline
 		o.auditEvent(o.idFor(machine), "process_event", "reconcile_skipped", fmt.Sprintf("machine=%s daemon unreachable", machine))
 		if redeploy != nil {
 			redeploy()
@@ -709,13 +699,15 @@ func (o *Orchestrator) startMachineIdleSweep() {
 // 30min while the handle keeps running.
 const longRunNotifyMinGap = 30 * time.Minute
 
-// backgroundReconcilePass is the periodic reconcile safety net (live-caught
-// 2026-12-23): every verdict trigger was a connection-edge event — when the
-// events bridge stayed silently dead after a daemon swap, RUNNING rows had
-// no path to truth at all. RUNNING companion rows (only those — OFFLINE is
-// frozen-truth by ruling 3 and wakes at the next connection edge) on
-// non-parked machines get a throttled daemon-truth pull: alive stays
-// running, unknown flips exit_unknown, unreachable flips honest offline.
+// backgroundReconcilePass is the MACHINE-level guard (operator ruling 4,
+// 2026-12-23): the platform does NOT babysit RUNNING rows — process state
+// is the companion's job, and its events bridge (TCP) pushes deaths as
+// they happen. What the platform still owes the ledger is channel-honesty:
+// a machine whose bridge is DOWN (TCP state, already maintained by the
+// client) has no truth path, so its RUNNING rows can't be trusted as
+// running — flip them offline (frozen until the next bridge-up/wake, which
+// reconciles). No daemon querying at all in this pass: cheap, local,
+// throttled by the same 2min as before.
 func (o *Orchestrator) backgroundReconcilePass() {
 	rows, err := o.store.ListRunningHandles()
 	if err != nil {
@@ -732,10 +724,19 @@ func (o *Orchestrator) backgroundReconcilePass() {
 		}
 		seen[machine] = true
 		// parked machines skip: frozen-truth is that state's ANSWER (ruling 3)
-		if cs, ok := o.backendFor(machine).(interface{ CompanionState() string }); ok && cs.CompanionState() == "parked" {
+		cs, ok := o.backendFor(machine).(interface{ CompanionState() string })
+		if !ok {
 			continue
 		}
-		o.reconcileMachineRows(o.sessCtx, machine, nil)
+		if st := cs.CompanionState(); st == "parked" || st == "connected" {
+			continue // parked = frozen by design; connected = bridge pushes truth
+		}
+		// bridge down/disconnected/reconnecting: running rows unreadable
+		envID := o.idFor(machine)
+		if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
+			o.auditEvent(envID, "process_event", "rows_offline",
+				fmt.Sprintf("machine=%s rows=%d (events bridge down; truth frozen until recovery)", machine, n))
+		}
 	}
 }
 

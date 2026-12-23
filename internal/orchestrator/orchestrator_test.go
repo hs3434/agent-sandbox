@@ -849,7 +849,9 @@ func TestLongRunNotifyOfflineRowsSilent(t *testing.T) {
 
 // TestMachineDisconnectFlipsRowsOffline: the explicit disconnect flips the
 // machine's running rows to offline BEFORE the channel drops (audit trail
-// present), and re-online happens via MarkMachineOnline.
+// present). Re-online is GONE (ruling 2, 2026-12-23): offline rows are
+// reconciled to exact truth on the next wake — there is no running flip
+// without evidence.
 func TestMachineDisconnectFlipsRowsOffline(t *testing.T) {
 	orch, _ := newSessionHarness(t)
 	mc := &fakeMachineConn{connErr: map[string]error{}}
@@ -874,8 +876,12 @@ func TestMachineDisconnectFlipsRowsOffline(t *testing.T) {
 	// the flip precedes the channel drop: fakeMachineConn records the
 	// disconnect, and the audit trail carries rows_offline (checked via
 	// the count honesty in MarkMachineOffline's return path)
-	if n, err := orch.store.MarkMachineOnline(orch.idFor("m1")); err != nil || n != 1 {
-		t.Fatalf("re-online: n=%d err=%v", n, err)
+	if n, err := orch.store.MarkMachineOnline(orch.idFor("m1")); err != nil || n != 0 {
+		t.Fatalf("MarkMachineOnline must be a no-op now: n=%d err=%v", n, err)
+	}
+	h2, _ := orch.store.GetHandle("cp-x")
+	if h2.State != store.HandleOffline {
+		t.Fatalf("no-op online left the row mutated: %q", h2.State)
 	}
 }
 

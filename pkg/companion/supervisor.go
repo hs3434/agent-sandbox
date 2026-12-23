@@ -104,16 +104,19 @@ func NewSupervisor(dir string) (*Supervisor, error) {
 			continue // torn row: skip, never crash boot
 		}
 		if p.State == ProcRunning {
-			if pidAlive(p.PGID) {
-				// adopt: the process survived the companion restart
-				s.procs[p.HandleID] = &p
-			} else {
-				// died while we were down: honest unknown (D-21)
-				p.State = ProcUnknown
-				p.ExitedAt = now()
-				s.procs[p.HandleID] = &p
-				s.persist(&p)
-			}
+			// generation sweep (operator ruling 2026-12-23, uniform
+			// windows model): a manager generation owns its children's
+			// LIVES — a new generation does NOT adopt the old one's.
+			// Kill best-effort (windows: the job closed with the dead
+			// daemon, tree already gone — no-op; unix: SIGKILL the
+			// process group), then judge honestly: exit_unknown (killed
+			// or died unwatched — the exit code is unknowable either
+			// way, and never fabricated).
+			_ = killProcFamily(p.PGID)
+			p.State = ProcUnknown
+			p.ExitedAt = now()
+			s.procs[p.HandleID] = &p
+			s.persist(&p)
 		} else {
 			s.procs[p.HandleID] = &p
 		}

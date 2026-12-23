@@ -128,9 +128,12 @@ func TestBootRescanAdoptAndUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// generation sweep (ruling 2026-12-23, uniform windows model): the new
+	// generation kills-and-judges, never adopts — even a live orphan is
+	// exit_unknown (the old generation's exit code died with it)
 	p, ok := s2.Wait(hLive)
-	if !ok || p.State != ProcRunning {
-		t.Fatalf("live row must be adopted as running: %+v ok=%v", p, ok)
+	if !ok || p.State != ProcUnknown {
+		t.Fatalf("live row must be swept to exit_unknown, not adopted: %+v ok=%v", p, ok)
 	}
 	pd, ok := s2.Wait(hDead)
 	if !ok || pd.State != ProcUnknown {

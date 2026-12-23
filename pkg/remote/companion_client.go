@@ -49,10 +49,9 @@ type CompanionClient struct {
 	// the deployer's upgrade trigger) unparks on demand. Probe paths read
 	// the cached state instead of pinging, so "status must not wake the
 	// machine" holds (AD-041 ruling 3).
-	parked  bool
-	callMu  sync.Mutex // M5: one in-flight call per client — br is not synchronized
-	dialMu  sync.Mutex // M6: single-flight dial — losers must not leak their bridge
-	dialing bool
+	parked bool
+	callMu sync.Mutex // M5: one in-flight call per client — br is not synchronized
+	dialMu sync.Mutex // dial queue: concurrent callers serialize and reuse the winner's conn (ruling: ONE connection)
 
 	deadFn     func(handleID, terminal string) // death events → platform ledger
 	deadMu     sync.Mutex
@@ -404,30 +403,60 @@ func hostOSForMatrix(osType string) string {
 // Parked clients never dial (AD-041): machine_disconnect / the idle sweep
 // parked this channel — only Unpark (machine_connect, deployer) resumes.
 func (c *CompanionClient) ensureConnected(ctx context.Context) (net.Conn, *bufio.Reader, error) {
-	c.mu.Lock()
-	if c.conn != nil {
-		conn, br := c.conn, c.br
-		c.mu.Unlock()
-		return conn, br, nil
-	}
-	if c.parked {
-		c.mu.Unlock()
-		return nil, nil, &ProtoError{Code: "parked",
-			Message: fmt.Sprintf("companion %q is parked (machine_disconnect / idle disconnect) — call machine_connect(%q) to resume", c.machine, c.machine)}
-	}
-	if c.dialing {
-		// M6 single-flight: a concurrent dial owns the slot; fail fast (the
-		// caller retries and reuses the winner's conn — no leaked bridges)
-		c.mu.Unlock()
-		return nil, nil, fmt.Errorf("companion %q: dial in flight", c.machine)
-	}
-	c.dialing = true
-	c.mu.Unlock()
-	defer func() {
+	// ONE connection per (client, daemon) — operator ruling 2026-12-23:
+	// there is no "second dialer"; concurrent callers QUEUE on a second
+	// mutex and reuse the winner's conn. The old M6 fail-fast made a
+	// transient "dial in flight" lie that the reconcile read as "daemon
+	// unreachable" (live-caught 2026-12-23). The dial slot is held for the
+	// whole dial (fetchConn + handshake); an established conn short-
+	// circuits before the queue lock.
+	for {
 		c.mu.Lock()
-		c.dialing = false
+		if c.conn != nil {
+			conn, br := c.conn, c.br
+			c.mu.Unlock()
+			return conn, br, nil
+		}
+		if c.parked {
+			c.mu.Unlock()
+			return nil, nil, &ProtoError{Code: "parked",
+				Message: fmt.Sprintf("companion %q is parked (machine_disconnect / idle disconnect) — call machine_connect(%q) to resume", c.machine, c.machine)}
+		}
 		c.mu.Unlock()
-	}()
+		// queue for the dial slot (not c.mu: dial does its own locking and
+		// takes minutes worst-case; a plain mutex serializes dialers)
+		c.dialMu.Lock()
+		// re-check under the slot: someone else may have dialed while we
+		// queued, or the machine got parked
+		c.mu.Lock()
+		if c.conn != nil {
+			c.mu.Unlock()
+			c.dialMu.Unlock()
+			return c.conn, c.br, nil
+		}
+		if c.parked {
+			c.mu.Unlock()
+			c.dialMu.Unlock()
+			return nil, nil, &ProtoError{Code: "parked",
+				Message: fmt.Sprintf("companion %q is parked (machine_disconnect / idle disconnect) — call machine_connect(%q) to resume", c.machine, c.machine)}
+		}
+		c.mu.Unlock()
+		conn, br, err := c.dialLocked(ctx)
+		c.dialMu.Unlock()
+		if err == nil {
+			return conn, br, nil
+		}
+		// dial failed: retry while the caller's budget lasts (the ctx
+		// deadline governs; parked flips re-checked at the top)
+		if ctx.Err() != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// dialLocked performs one dial attempt. Caller holds dialMu (the slot);
+// fetchConn/handshake do their own state transitions under c.mu.
+func (c *CompanionClient) dialLocked(ctx context.Context) (net.Conn, *bufio.Reader, error) {
 	c.setState("reconnecting", "dialing")
 	connJSON, err := c.fetchConn(ctx)
 	if err != nil {
