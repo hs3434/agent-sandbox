@@ -406,6 +406,12 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 		list, lerr := rl.ReconcileLedger(rctx)
 		rcancel()
 		if lerr != nil {
+			// diagnostic: the failure REASON rides the audit (one round trip
+			// pins dial vs parked vs timeout vs transport — live-caught
+			// 2026-12-23: verdicts silently skipped while the reason stayed
+			// invisible)
+			o.auditEvent(o.idFor(machine), "process_event", "reconcile_diag",
+				fmt.Sprintf("machine=%s sessions.list failed: %v", machine, lerr))
 			return rows, nil, false // daemon unreachable
 		}
 		for _, r := range list {
@@ -428,6 +434,17 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 	}
 
 	rows, known, ok := pull()
+	if !ok {
+		// M6 single-flight fail-fast ("dial in flight") is TRANSIENT by
+		// contract: on a connect, the events bridge waking from park races
+		// the reconcile's dial and the loser is rejected outright (live-
+		// caught 2026-12-23: reconcile_skipped while the daemon was fine —
+		// the bridge simply owned the dial slot). The contract says the
+		// caller retries and reuses the winner's conn: one short grace
+		// retry before any "unreachable" conclusion.
+		time.Sleep(2 * time.Second)
+		rows, known, ok = pull()
+	}
 	if !ok {
 		// daemon unreachable: restore the honest offline (MachineConnect
 		// already flipped the rows online), put the manager back if the
