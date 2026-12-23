@@ -425,7 +425,12 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 				fmt.Sscanf(st, "exited(%d)", &code)
 			}
 			state := container.HandleRunning
-			if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") {
+			// terminal vocabulary (companion.Proc*): exited(N),
+			// signaled[(N)], and exit_unknown (died while unwatched —
+			// D-21's honest unknown). exit_unknown used to fall through
+			// as RUNNING (prefix match missed it): the daemon's terminal
+			// verdict kept reading alive forever.
+			if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") || st == "exit_unknown" {
 				state = container.HandleDead
 			}
 			known[id] = container.Handle{ID: id, State: state, ExitCode: code}
