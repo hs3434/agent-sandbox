@@ -677,9 +677,19 @@ func (o *Orchestrator) startMachineIdleSweep() {
 	go func() {
 		t := time.NewTicker(o.sweepHeartbeat())
 		defer t.Stop()
+		lastReconcile := time.Time{}
 		for {
 			o.machineIdlePass(o.machineIdle, time.Now())
 			o.longRunNotifyPass(time.Now())
+			// periodic reconcile safety net (live-caught 2026-12-23): verdict
+			// triggers are all connection-edge events (connect / bridge-up /
+			// work-wake) — a bridge that stays silently dead left rows
+			// running forever. Throttled to one pass / 2min, PARKED machines
+			// skipped (that state's answer is frozen-truth by design).
+			if time.Since(lastReconcile) >= 2*time.Minute {
+				lastReconcile = time.Now()
+				o.backgroundReconcilePass()
+			}
 			select {
 			case <-o.sessCtx.Done():
 				return
@@ -693,6 +703,36 @@ func (o *Orchestrator) startMachineIdleSweep() {
 // handle (AD-041 ruling 5): an alert at 30min, then at most one more per
 // 30min while the handle keeps running.
 const longRunNotifyMinGap = 30 * time.Minute
+
+// backgroundReconcilePass is the periodic reconcile safety net (live-caught
+// 2026-12-23): every verdict trigger was a connection-edge event — when the
+// events bridge stayed silently dead after a daemon swap, RUNNING rows had
+// no path to truth at all. RUNNING companion rows (only those — OFFLINE is
+// frozen-truth by ruling 3 and wakes at the next connection edge) on
+// non-parked machines get a throttled daemon-truth pull: alive stays
+// running, unknown flips exit_unknown, unreachable flips honest offline.
+func (o *Orchestrator) backgroundReconcilePass() {
+	rows, err := o.store.ListRunningHandles()
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, h := range rows {
+		if h.ExeEnv != "companion" {
+			continue // docker rows ride container events, not the bridge
+		}
+		machine := lastSeg(string(h.EnvID))
+		if seen[machine] {
+			continue
+		}
+		seen[machine] = true
+		// parked machines skip: frozen-truth is that state's ANSWER (ruling 3)
+		if cs, ok := o.backendFor(machine).(interface{ CompanionState() string }); ok && cs.CompanionState() == "parked" {
+			continue
+		}
+		o.reconcileMachineRows(o.sessCtx, machine, nil)
+	}
+}
 
 // longRunNotifyPass emits one audit event per RUNNING ledger handle that has
 // been running ≥30min (spaced ≥30min per handle) — delivered to the agent
