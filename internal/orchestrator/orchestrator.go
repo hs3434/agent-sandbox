@@ -266,7 +266,9 @@ func (o *Orchestrator) MachineGate(name string) *sync.RWMutex { return o.machine
 // synchronous call from the events goroutine would deadlock on the
 // pump-routed reply).
 func (o *Orchestrator) ReconcileMachine(ctx context.Context, machine string) {
-	o.reconcileMachineRows(ctx, machine)
+	// bridge-up path: no re-deploy fallback (the bridge being up already
+	// proves the daemon is alive — the manager is back)
+	o.reconcileMachineRows(ctx, machine, nil)
 }
 
 // machineTouch records work activity on a machine (idle clock reset).
@@ -354,9 +356,16 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 	}
 	// parked-wake reconcile (AD-041 ruling 1 closed loop): the parked window
 	// missed death pushes — now that the channel is active again, pull the
-	// machine's rows to daemon truth (sessions.list + PGID probe, scoped to
-	// this machine). Unresolvable rows return to offline.
-	o.reconcileMachineRows(ctx, machine)
+	// machine's rows to daemon truth. The daemon may be GONE though (killed
+	// while parked / died with its machine): when reconcile reports it
+	// unreachable, re-deploy it (machine_connect is the human path — a
+	// machine whose manager is dead gets its manager back as part of
+	// connecting) and retry the truth pull once.
+	o.reconcileMachineRows(ctx, machine, func() {
+		if o.ensureDeploy != nil {
+			_ = o.ensureDeploy(ctx, machine, "reconcile")
+		}
+	})
 	o.auditEvent(o.idFor(machine), "tool_call", "machine_connect", st)
 	return res, nil
 }
@@ -373,51 +382,84 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 //     "some process owns that PID" says nothing about OUR process; PID
 //     reuse would have lied "alive".)
 //
-// daemon unreachable (sessions.list failed) → rows stay offline: no bet,
-// the next wake retries. Never a fabricated exited(0).
-func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string) {
+// daemon unreachable (sessions.list failed) → re-deploy the manager (the
+// caller's redeploy hook), retry the truth pull once; still unreachable →
+// rows flip back offline (honest freeze, next wake retries). Never a
+// fabricated exited(0).
+func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string, redeploy func()) {
 	gate := o.machineGate(machine)
-	gate.RLock()
-	defer gate.RUnlock()
-	envID := o.idFor(machine)
-	rows, err := o.store.ListHandles(envID)
-	if err != nil {
-		return
-	}
-	// daemon truth set (one round trip): handle_id → (state, exitCode)
-	known := map[string]container.Handle{}
-	daemonListOK := false
-	if rl, ok := o.backendFor(machine).(interface {
-		ReconcileLedger(ctx context.Context) ([]map[string]any, error)
-	}); ok {
+	pull := func() ([]store.Handle, map[string]container.Handle, bool) {
+		gate.RLock()
+		defer gate.RUnlock()
+		rows, err := o.store.ListHandles(o.idFor(machine))
+		if err != nil {
+			return nil, nil, false
+		}
+		known := map[string]container.Handle{}
+		rl, ok := o.backendFor(machine).(interface {
+			ReconcileLedger(ctx context.Context) ([]map[string]any, error)
+		})
+		if !ok {
+			return rows, known, true // no companion face: empty table = unmanaged verdicts
+		}
 		rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
 		list, lerr := rl.ReconcileLedger(rctx)
 		rcancel()
-		if lerr == nil {
-			daemonListOK = true
-			for _, r := range list {
-				id, _ := r["handle_id"].(string)
-				if id == "" {
-					continue
-				}
-				st, _ := r["state"].(string)
-				code := -1
-				if strings.HasPrefix(st, "exited(") {
-					fmt.Sscanf(st, "exited(%d)", &code)
-				}
-				state := container.HandleRunning
-				if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") {
-					state = container.HandleDead
-				}
-				known[id] = container.Handle{ID: id, State: state, ExitCode: code}
+		if lerr != nil {
+			return rows, nil, false // daemon unreachable
+		}
+		for _, r := range list {
+			id, _ := r["handle_id"].(string)
+			if id == "" {
+				continue
 			}
+			st, _ := r["state"].(string)
+			code := -1
+			if strings.HasPrefix(st, "exited(") {
+				fmt.Sscanf(st, "exited(%d)", &code)
+			}
+			state := container.HandleRunning
+			if strings.HasPrefix(st, "exited(") || strings.HasPrefix(st, "signaled") {
+				state = container.HandleDead
+			}
+			known[id] = container.Handle{ID: id, State: state, ExitCode: code}
+		}
+		return rows, known, true
+	}
+
+	rows, known, ok := pull()
+	if !ok {
+		// daemon unreachable: restore the honest offline (MachineConnect
+		// already flipped the rows online), put the manager back if the
+		// caller offers it, retry ONCE; still failing → stay offline
+		o.auditEvent(o.idFor(machine), "process_event", "reconcile_skipped", fmt.Sprintf("machine=%s daemon unreachable", machine))
+		if redeploy != nil {
+			redeploy()
+			rows, known, ok = pull()
+		}
+		if !ok {
+			gate.RLock()
+			if rows == nil {
+				rows, _ = o.store.ListHandles(o.idFor(machine))
+			}
+			for _, h := range rows {
+				if h.ExeEnv == "companion" && (h.State == store.HandleRunning || h.State == store.HandleOffline) {
+					_ = o.store.MarkHandleOffline(h.ID)
+				}
+			}
+			gate.RUnlock()
+			o.auditEvent(o.idFor(machine), "process_event", "rows_offline",
+				fmt.Sprintf("machine=%s (daemon unreachable after re-deploy; truth frozen, next wake retries)", machine))
+			return
 		}
 	}
-	if !daemonListOK {
-		// daemon unreachable: NO bet — rows stay/return offline, the next
-		// wake (bridge-up hook) retries. Nothing else to do here.
-		return
-	}
+	o.applyDaemonTruth(o.idFor(machine), machine, rows, known)
+}
+
+// applyDaemonTruth is the verdict pass: every non-terminal companion row is
+// matched against the daemon's handle table (recognize→its answer is truth;
+// unknown→unmanaged→dead exit_unknown).
+func (o *Orchestrator) applyDaemonTruth(envID resource.ResourceID, machine string, rows []store.Handle, known map[string]container.Handle) {
 	resolved := 0
 	for _, h := range rows {
 		if h.ExeEnv != "companion" ||
@@ -436,6 +478,8 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string)
 			}
 			continue
 		}
+		o.auditEvent(envID, "process_event", "reconcile_verdict",
+			fmt.Sprintf("machine=%s handle=%s daemon-unknown → dead(exit_unknown)", machine, h.ID))
 		// daemon answered but doesn't recognize the row: UNMANAGED = DEAD
 		// (operator ruling: take the companion server's word — no PID
 		// probe, no liveness bets; exit_unknown, never a fabricated 0)
