@@ -259,6 +259,14 @@ func (o *Orchestrator) AuditEvent(id resource.ResourceID, action, verb, detail s
 // flips serialize against the sweep/reconcile through it).
 func (o *Orchestrator) MachineGate(name string) *sync.RWMutex { return o.machineGate(name) }
 
+// ReconcileMachine is the exported parked-wake reconcile (compose-side
+// channel hooks run it on their own goroutine after a bridge recovery —
+// synchronous call from the events goroutine would deadlock on the
+// pump-routed reply).
+func (o *Orchestrator) ReconcileMachine(ctx context.Context, machine string) {
+	o.reconcileMachineRows(ctx, machine)
+}
+
 // machineTouch records work activity on a machine (idle clock reset).
 // Every machine-routing work op calls this; status NEVER does (ruling 3:
 // observation must not wake the machine).

@@ -264,6 +264,16 @@ func main() {
 			orch.AuditEvent(envID, "process_event", "rows_reonline",
 				fmt.Sprintf("machine=%s rows=%d (%s)", machine, n, why))
 		}
+		// THIS hook is the reconcile's natural trigger (live-caught race):
+		// machine_connect's inline reconcile can run BEFORE the bridge
+		// recovers — sessions.list fails, rows land offline, and this up
+		// hook then flips them running with nobody pulling truth after.
+		// The bridge being up is exactly "daemon reachable" — reconcile
+		// now, on its own goroutine (synchronous call from the events
+		// goroutine would deadlock on the pump-routed reply).
+		go func() {
+			orch.ReconcileMachine(context.Background(), machine)
+		}()
 	}
 	startHotReload(*cfgPath, sup)
 
