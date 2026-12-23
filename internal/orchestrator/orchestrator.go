@@ -41,6 +41,9 @@ type machineConnFace interface {
 	Connect(ctx context.Context, machine string) (string, error)
 	Disconnect(machine string) error
 	Declared() []string
+	// ParkedMachine reports the machine's parked flag from the LOCAL cache
+	// (no network). The notify pass uses it to skip frozen-truth machines.
+	ParkedMachine(name string) bool
 }
 
 // Deps wires the orchestrator (composition happens in cmd/sandboxd, I3).
@@ -90,6 +93,9 @@ type Deps struct {
 		Connect(ctx context.Context, machine string) (string, error)
 		Disconnect(machine string) error
 		Declared() []string
+		// ParkedMachine: local-cache parked flag (no network) — the notify
+		// pass's frozen-truth skip rides it.
+		ParkedMachine(name string) bool
 	}
 	// SweepInterval is the lifecycle heartbeat (session TTL / machine idle
 	// / long-run notify passes, AD-041). 0 = 30s contract default; the
@@ -123,8 +129,9 @@ type Orchestrator struct {
 	sessionIdle     time.Duration                                            // session idle-TTL (AD-041; 0 = sweep disabled)
 	machineIdle     time.Duration                                            // machine idle-disconnect window (AD-041; 0 = sweep disabled)
 	machineConn     machineConnFace                                          // connect/disconnect face (nil = no ssh machines)
-	machineUsed     map[string]time.Time                                     // machine idle clock: last work touch (AD-041)
-	machineInflight map[string]int                                           // machines with work in flight (sweep skips; hard guard vs goroutine races)
+	machineUsed     map[string]time.Time                                     // machine idle clock: last work touch (AD-041); seeded at declaration so never-used machines age too
+	machineInflight map[string]int                                           // blocking work in flight (bracketed by machineBusyEnter/Exit; async liveness is ledger-truth via machineRunningHandles)
+	gates           map[string]*sync.RWMutex                                 // per-machine work gate: work ops R-lock, idle-disconnect W-lock (queue-then-wake, AD-041 ruling 2)
 	notifiedMu      sync.Mutex                                               // notifiedHandles guard (sweep goroutine only, but tests race it)
 	notifiedHandles map[string]time.Time                                     // handle_id → last long-run alert (≥30min spacing, AD-041 ruling 5)
 	sweepInterval   time.Duration                                            // lifecycle heartbeat cadence (0 = 30s; config surface AD-041 revision)
@@ -167,6 +174,7 @@ func New(deps Deps) (*Orchestrator, error) {
 		machineConn:     deps.MachineConn,
 		machineUsed:     map[string]time.Time{},
 		machineInflight: map[string]int{},
+		gates:           map[string]*sync.RWMutex{},
 		notifiedHandles: map[string]time.Time{},
 		sweepInterval:   deps.SweepInterval, ensureDeploy: deps.EnsureDeployed,
 		sessCtx:       sessCtx,
@@ -222,6 +230,23 @@ func (o *Orchestrator) auditPrunePass() {
 
 // ---- machine idle lifecycle (AD-041) ----
 
+// machineSeed sets the idle clock for a machine at DECLARATION time (AD-041
+// revision, self-review fix): a never-used machine must still age — "declared
+// and never touched" is the idlest state there is, and the first-cut guard
+// ("no touch record → skip") accidentally exempted such machines forever.
+// Exported (compose path); hot-reload seeds via MachineSeed too.
+func (o *Orchestrator) machineSeed(name string) {
+	o.mu.Lock()
+	o.machineUsed[name] = time.Now()
+	if _, ok := o.gates[name]; !ok {
+		o.gates[name] = &sync.RWMutex{}
+	}
+	o.mu.Unlock()
+}
+
+// MachineSeed is the exported compose-face of machineSeed.
+func (o *Orchestrator) MachineSeed(name string) { o.machineSeed(name) }
+
 // machineTouch records work activity on a machine (idle clock reset).
 // Every machine-routing work op calls this; status NEVER does (ruling 3:
 // observation must not wake the machine).
@@ -231,9 +256,13 @@ func (o *Orchestrator) machineTouch(name string) {
 	o.mu.Unlock()
 }
 
-// machineBusyEnter/machineBusyExit bracket long-running work (blocking exec,
-// session commands): the idle sweep skips machines with in-flight work and
-// only STARTS its idle clock when the work returns (ruling 2).
+// machineBusyEnter/machineBusyExit bracket BLOCKING work (blocking exec,
+// session commands): the idle sweep skips machines with in-flight blocking
+// work and only STARTS its idle clock when the work returns (ruling 2).
+// ASYNC work is deliberately NOT counted here — its liveness is LEDGER
+// truth (machineRunningHandles), which survives bracket bugs and control-
+// plane restarts; a counting bracket for async would leak on every
+// PutHandle failure path and pin the machine "busy" forever.
 func (o *Orchestrator) machineBusyEnter(name string) {
 	o.mu.Lock()
 	o.machineInflight[name]++
@@ -248,6 +277,23 @@ func (o *Orchestrator) machineBusyExit(name string) {
 	}
 	o.machineUsed[name] = time.Now() // idle clock starts when work RETURNS
 	o.mu.Unlock()
+}
+
+// machineGate returns the machine's work gate (creating it lazily — the
+// declaration seed usually made it already). Work ops hold the R-lock for
+// the duration of the op; the idle sweep's disconnect takes the W-lock, so
+// a disconnect WAITS for in-flight work instead of cutting under it, and a
+// work op arriving mid-sweep queues behind the disconnect then self-heals
+// via wakeForWork (queue-then-wake, AD-041 ruling 2).
+func (o *Orchestrator) machineGate(name string) *sync.RWMutex {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	g, ok := o.gates[name]
+	if !ok {
+		g = &sync.RWMutex{}
+		o.gates[name] = g
+	}
+	return g
 }
 
 // MachineConnect is the machine_connect tool face (AD-041): explicit
@@ -274,8 +320,59 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 		res["error"] = err.Error()
 		return res, err // fail-loud: the tool face surfaces the reason
 	}
+	// parked-wake reconcile (AD-041 ruling 1 closed loop): the parked window
+	// missed death pushes — now that the channel is active again, pull the
+	// machine's running rows to daemon truth (boot reconcile's per-row
+	// probe, scoped to this machine). Failures leave rows running honestly.
+	o.reconcileMachineRows(ctx, machine)
 	o.auditEvent(o.idFor(machine), "tool_call", "machine_connect", st)
 	return res, nil
+}
+
+// reconcileMachineRows resolves one machine's RUNNING companion rows against
+// daemon truth (WaitHandle over the live channel). Resolved-dead rows flip
+// in the ledger + audit; unresolved stay running (D-21: never fabricate a
+// terminal state a maybe-live process refutes). The work gate ensures the
+// reconcile can't race a disconnect.
+func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string) {
+	gate := o.machineGate(machine)
+	gate.RLock()
+	defer gate.RUnlock()
+	envID := o.idFor(machine)
+	rows, err := o.store.ListHandles(envID)
+	if err != nil {
+		return
+	}
+	be := o.backendFor(machine)
+	wh, ok := be.(interface {
+		WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
+	})
+	if !ok {
+		return
+	}
+	for _, h := range rows {
+		if h.State != store.HandleRunning || h.ExeEnv != "companion" {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		got, perr := wh.WaitHandle(pctx, h.ID)
+		cancel()
+		if perr != nil || got == nil {
+			continue // unresolved: honest leave-running, next wake retries
+		}
+		if got.State != container.HandleRunning {
+			term := "exit_unknown"
+			if got.ExitCode >= 0 {
+				term = fmt.Sprintf("exited(%d)", got.ExitCode)
+			}
+			if got.ExitCode == 137 {
+				term = "signaled"
+			}
+			if err := o.store.MarkHandleDead(h.ID, term); err == nil {
+				o.auditEvent(envID, "process_event", "parked_wake_reconcile", h.ID+" "+term)
+			}
+		}
+	}
 }
 
 // MachineDisconnect is the machine_disconnect tool face (AD-041): explicit
@@ -304,9 +401,14 @@ func (o *Orchestrator) MachineDisconnect(machine string) (map[string]any, error)
 }
 
 // machineIdlePass parks machines idle beyond the window (AD-041 sweep).
-// Skip guards, in order: not declared / work in flight / live shell session
-// / running async handle / recently touched. Idle clock STARTS when the
-// last work returns (machineBusyExit stamps lastUsed). Exported for tests.
+// Busy = LEDGER truth only (operator ruling 1: a machine running async work
+// is a busy machine — it must never park, just as it must never enter the
+// long-run notify's parked-frozen world): running handle rows and live
+// shell sessions exempt the machine (and restart its clock). Blocking work
+// is covered twice: the inflight bracket AND the per-machine gate (the
+// disconnect takes the machine's W-lock, so it queues behind any op in
+// flight and a queued op wakes parked — ruling 2's queue-then-wake).
+// Exported for tests.
 func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	if o.machineConn == nil {
 		return 0
@@ -315,14 +417,14 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	o.mu.Lock()
 	for _, name := range o.machineConn.Declared() {
 		if o.machineInflight[name] > 0 {
-			continue // ruling 2: busy machines wait for idle
+			continue // blocking op in flight (bracket truth)
 		}
 		if o.machineHasLiveSessionLocked(name) {
 			continue // a live session rides the connection — it keeps it
 		}
 		last, seen := o.machineUsed[name]
 		if !seen {
-			continue // never touched since boot: boot already probed it once; first sweep after first touch
+			continue // never seeded nor touched (gate: seeded at declaration)
 		}
 		if now.Sub(last) < ttl {
 			continue
@@ -332,11 +434,19 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	o.mu.Unlock()
 	n := 0
 	for _, name := range suspended {
+		// ledger truth re-checked UNDER the machine's work gate: the sweep
+		// and a fresh async spawn cannot interleave (ruling 2's queue side —
+		// the handle lands first, this re-check sees it, machine exempted)
+		gate := o.machineGate(name)
+		gate.Lock()
 		if o.machineRunningHandles(name) > 0 {
-			o.machineTouch(name) // running async work: keep the transport, restart its clock
+			o.machineTouch(name) // running async work: busy machine, restart its clock
+			gate.Unlock()
 			continue
 		}
-		if err := o.machineConn.Disconnect(name); err != nil {
+		err := o.machineConn.Disconnect(name)
+		gate.Unlock()
+		if err != nil {
 			continue // adapter already disconnected / raced: honest skip
 		}
 		n++
@@ -393,23 +503,51 @@ func (o *Orchestrator) startMachineIdleSweep() {
 // 30min while the handle keeps running.
 const longRunNotifyMinGap = 30 * time.Minute
 
+// parkedMachines snapshots which declared machines are parked (pure cache
+// read — ParkedMachine never dials; the notify/sweep passes may call it
+// freely without violating the do-not-disturb contract). Machines with no
+// parked information (absent from the face) count as not-parked.
+func (o *Orchestrator) parkedMachines() map[string]bool {
+	out := map[string]bool{}
+	pf, ok := o.machineConn.(interface {
+		ParkedMachine(name string) bool
+	})
+	if !ok {
+		return out
+	}
+	for _, name := range o.machineConn.Declared() {
+		out[name] = pf.ParkedMachine(name)
+	}
+	return out
+}
+
 // longRunNotifyPass emits one audit event per RUNNING ledger handle that has
 // been running ≥30min (spaced ≥30min per handle) — delivered to the agent
 // via piggyback on its next call ("you still have work in flight").
-// LOCAL-LEDGER ONLY: no machine is probed or woken (the idle sweep's
-// do-not-disturb contract holds; a handle whose machine is parked keeps
-// reporting from the ledger until the next reconnection corrects it).
+// PARKED FROZEN-TRUTH SKIP (operator ruling 1 closed loop): a parked
+// machine's rows are frozen (death pushes missed while parked) — alerting
+// "running 40min!" about likely-dead processes is noise. Parked machines'
+// rows are skipped; the wake path (machine_connect) reconciles the rows to
+// daemon truth FIRST, and only then do survivors alert honestly. The parked
+// check is a pure cache read (parkedMachines) — zero dialing, the sweep's
+// do-not-disturb contract holds. CompanionState is NEVER called here (it
+// probes disconnected-non-parked machines).
 func (o *Orchestrator) longRunNotifyPass(now time.Time) {
-	rows, err := o.store.ListAllHandles()
+	rows, err := o.store.ListRunningHandles()
 	if err != nil {
 		return
 	}
+	parked := o.parkedMachines()
+
 	o.notifiedMu.Lock()
 	defer o.notifiedMu.Unlock()
 	for _, h := range rows {
-		if h.State != store.HandleRunning {
-			delete(o.notifiedHandles, h.ID) // terminal: spacing memory no longer needed
-			continue
+		env := string(h.EnvID)
+		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
+			env = env[i+1:]
+		}
+		if parked[env] {
+			continue // parked machine: truth frozen — silence until the wake reconcile
 		}
 		created, perr := time.Parse(time.RFC3339, h.CreatedAt)
 		if perr != nil {
@@ -423,13 +561,20 @@ func (o *Orchestrator) longRunNotifyPass(now time.Time) {
 			continue
 		}
 		o.notifiedHandles[h.ID] = now
-		env := string(h.EnvID)
-		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
-			env = env[i+1:]
-		}
 		o.auditEvent(o.idFor(env), "", "handle_long_running",
-			fmt.Sprintf("handle_id=%s running_minutes=%d cmd=%q (per local ledger; async_read for the capture tail, async_kill if unwanted)",
+			fmt.Sprintf("handle_id=%s running_minutes=%d cmd=%q (async_read for the capture tail, async_kill if unwanted)",
 				h.ID, int(runFor.Minutes()), tailStr(h.Cmd, 50)))
+	}
+	// spacing memory GC: drop entries whose handles left the running set
+	// (bounded map — the first-cut let it grow forever)
+	live := map[string]bool{}
+	for _, h := range rows {
+		live[h.ID] = true
+	}
+	for id := range o.notifiedHandles {
+		if !live[id] {
+			delete(o.notifiedHandles, id)
+		}
 	}
 }
 

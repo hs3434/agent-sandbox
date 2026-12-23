@@ -624,6 +624,16 @@ type fakeMachineConn struct {
 	mu      sync.Mutex
 	disc    []string
 	connErr map[string]error
+	parked  map[string]bool // ParkedMachine truth (frozen-skip tests)
+}
+
+func (f *fakeMachineConn) setParked(machine string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.parked == nil {
+		f.parked = map[string]bool{}
+	}
+	f.parked[machine] = v
 }
 
 func (f *fakeMachineConn) Connect(_ context.Context, machine string) (string, error) {
@@ -641,6 +651,14 @@ func (f *fakeMachineConn) Disconnect(machine string) error {
 }
 
 func (f *fakeMachineConn) Declared() []string { return []string{"m1", "m2"} }
+
+// ParkedMachine (interface parity): reads the fake's parked map — the
+// frozen-truth skip exercises through it.
+func (f *fakeMachineConn) ParkedMachine(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.parked[name]
+}
 
 func (f *fakeMachineConn) disconnected() []string {
 	f.mu.Lock()
@@ -718,12 +736,19 @@ func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
 	orch.machineIdle = 100 * time.Millisecond
 	orch.machineUsed = map[string]time.Time{}
 	orch.machineInflight = map[string]int{}
+	orch.gates = map[string]*sync.RWMutex{}
 
 	stale := time.Now().Add(-time.Hour)
 	orch.machineTouch("m1")
 	orch.machineUsed["m2"] = stale // idle beyond the window
 
-	// guard 1: in-flight work holds the machine
+	// guard 0 (self-review fix): a machine with NO clock entry never sweeps
+	// at first cut — but the compose/hot-reload seeds declarations, so the
+	// seeded default is "aging from declaration"
+	orch.machineSeed("m2")
+	orch.machineUsed["m2"] = stale
+
+	// guard 1: in-flight blocking work holds the machine
 	orch.machineBusyEnter("m2")
 	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 0 {
 		t.Fatal("busy machine must never be swept")
@@ -782,6 +807,109 @@ func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
 	}
 }
 
+// TestLongRunNotifySkipsParkedFrozenTruth: a parked machine's running rows
+// are frozen (death pushes missed while parked) — the pass must NOT alert
+// on them (ruling 1 closed loop); after the wake reconcile flips the row,
+// the alerting resumes honestly.
+func TestLongRunNotifySkipsParkedFrozenTruth(t *testing.T) {
+	orch, bus := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{}}
+	orch.machineConn = mc
+	orch.machineIdle = time.Hour
+	orch.gates = map[string]*sync.RWMutex{}
+
+	now := time.Now()
+	old := now.Add(-45 * time.Minute)
+	mk := func(id, env string, created time.Time) store.Handle {
+		return store.Handle{ID: id, EnvID: resource.ResourceID("local:exec_env:" + env), PGID: 7, Cmd: "sleep 999",
+			State: store.HandleRunning, CreatedAt: created.UTC().Format(time.RFC3339)}
+	}
+	// m1 parked with a frozen row; m2 connected with the same-shaped row
+	mc.setParked("m1", true)
+	if err := orch.store.PutHandle(mk("cp-frozen", "m1", old)); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.store.PutHandle(mk("cp-live", "m2", old)); err != nil {
+		t.Fatal(err)
+	}
+
+	orch.longRunNotifyPass(now)
+	rows, err := bus.Query(audit.Query{Tenant: "local", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, r := range rows {
+		if r.Action == "handle_long_running" {
+			got[string(r.ResourceID)] = true
+		}
+	}
+	if len(got) != 1 || !got["local:exec_env:m2"] {
+		t.Fatalf("alerts = %v, want only the connected machine's row (parked frozen-truth skipped)", got)
+	}
+
+	// wake: unpark + the reconcile flips the frozen row dead → no alert
+	// even after unparking (the row left the running set)
+	mc.setParked("m1", false)
+	_ = orch.store.MarkHandleDead("cp-frozen", "exited(0)")
+	orch.longRunNotifyPass(now.Add(time.Second))
+	rows, _ = bus.Query(audit.Query{Tenant: "local", Limit: 20})
+	for _, r := range rows {
+		if r.Action == "handle_long_running" && string(r.ResourceID) == "local:exec_env:m1" {
+			t.Fatal("frozen row was reconciled dead — it must never alert")
+		}
+	}
+}
+
+// TestMachineIdleSweepRunningHandleExemptsUnderGate (ruling 1 + 2): a
+// machine with a RUNNING ledger row is a busy machine — never parked — and
+// the re-check happens under the machine's work gate so a spawn racing the
+// sweep cannot slip through the window between scan and disconnect.
+func TestMachineIdleSweepRunningHandleExemptsUnderGate(t *testing.T) {
+	orch, _ := newSessionHarness(t)
+	mc := &fakeMachineConn{connErr: map[string]error{}}
+	orch.machineConn = mc
+	orch.machineIdle = time.Hour
+	orch.gates = map[string]*sync.RWMutex{}
+
+	stale := time.Now().Add(-2 * time.Hour)
+	orch.machineSeed("m1")
+	orch.machineUsed["m1"] = stale
+	if err := orch.store.PutHandle(store.Handle{ID: "cp-busy1", EnvID: orch.idFor("m1"), PGID: 7, Cmd: "sleep 999",
+		State: store.HandleRunning, ExeEnv: "companion", CreatedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := orch.machineIdlePass(orch.machineIdle, time.Now()); n != 0 {
+		t.Fatal("a machine with a running ledger row is busy — never parked (ruling 1)")
+	}
+	if len(mc.disconnected()) != 0 {
+		t.Fatal("no disconnect may fire for a busy machine")
+	}
+	// the exempt path restarts the idle clock — verify
+	if last := orch.machineLastUsed("m1"); time.Since(last) > time.Minute {
+		t.Fatal("busy-exempt machine's idle clock must restart")
+	}
+
+	// gate serialization: a W-lock (sweep disconnect position) blocks the
+	// R-lock (work op) — queue-then-wake ordering exists
+	gate := orch.machineGate("m1")
+	gate.Lock()
+	locked := make(chan struct{})
+	go func() {
+		gate.RLock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+		t.Fatal("R-lock must queue behind the sweep's W-lock (ruling 2)")
+	case <-time.After(50 * time.Millisecond):
+		// expected: still waiting
+	}
+	gate.Unlock()
+	<-locked // the queued work op proceeds after the disconnect
+}
+
 // longRunNotifyStub ensures the sweep ticker is armed so the notify pass
 // runs; machineConn must be non-nil per startMachineIdleSweep's guard.
 func TestLongRunNotifyAlertsOnceThenSpaces(t *testing.T) {
@@ -789,6 +917,7 @@ func TestLongRunNotifyAlertsOnceThenSpaces(t *testing.T) {
 	mc := &fakeMachineConn{connErr: map[string]error{}}
 	orch.machineConn = mc
 	orch.machineIdle = time.Hour // sweep armed; idle window long enough to never fire
+	orch.gates = map[string]*sync.RWMutex{}
 
 	now := time.Now()
 	old := now.Add(-45 * time.Minute)

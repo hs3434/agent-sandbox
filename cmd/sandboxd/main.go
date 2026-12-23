@@ -86,6 +86,7 @@ func main() {
 
 	// ssh machines (declarative, AD-026): connect each on startup
 	namedBackends := map[string]*remoteMachine{}
+	var seedMachines []string // idle-clock seeding after orchestrator.New (self-review fix: never-used machines must age)
 	var remoteBe *remote.Backend
 	if len(cfg.Machines) > 0 {
 		rb, err := remote.Open()
@@ -105,7 +106,8 @@ func main() {
 			// decision); explicit limits.control_persist_seconds pins it.
 			remoteBe.SetControlPersist(name, cfg.ResolveControlPersist(cfg.ResolveMachineIdle()))
 			rm := remoteMachine{be: remoteBe, name: name, axis: m.Axis()}
-			rm.StartCompanion("default")                                  // D-18 owner id (config surface in T10)
+			rm.StartCompanion("default") // D-18 owner id (config surface in T10)
+			seedMachines = append(seedMachines, name)
 			rm.cc.SetCaptureRetentionHours(cfg.ResolveCaptureRetention()) // D-38 knob delivery (handshake, R3-1)
 			rm.autoDeploy = m.AutoDeploy()                                // D-42 per-machine opt-out (nil = ON)
 			namedBackends[name] = &rm                                     // pointer: CompanionState has a pointer receiver
@@ -158,8 +160,12 @@ func main() {
 	// reconcile: adopt daemon-truth before serving (spec §3.1)
 	// machineConnAdapter bridges the orchestrator's connection face to the
 	// per-machine remoteMachine adapters (machine_connect/disconnect +
-	// idle sweep, AD-041).
-	mca := &machineConnAdapter{machines: namedBackends}
+	// idle sweep, AD-041). The supervisor is created first (nil backends
+	// map is valid until boot wiring assigns it) so the adapter reads the
+	// machine set under the supervisor's lock — hot-reload writes and
+	// sweep reads cannot race the map (fatal in Go).
+	sup := &machineSupervisor{remoteBe: remoteBe, backends: namedBackends, auditRow: func(deploy.AuditRow) {}}
+	mca := &machineConnAdapter{sup: sup}
 	orch, err := orchestrator.New(orchestrator.Deps{
 		Store:                 st,
 		Audit:                 bus,
@@ -199,6 +205,13 @@ func main() {
 		log.Printf("reconcile: ours=%d corrected=%d markedError=%d unmanaged=%d (not ours — untouched)",
 			report.Ours, report.Adopted, report.MarkedError, len(report.Unmanaged))
 	}
+	// idle-clock seeding (AD-041 self-review fix): from here, every declared
+	// machine ages — a machine the agent never touches still gets swept
+	// after the idle window ("declared and never used" is the idlest state).
+	// Hot-reload seeds its additions in reloadPass the same way.
+	for _, name := range seedMachines {
+		orch.MachineSeed(name)
+	}
 
 	// MCP face
 	srv := mcpserver.New(mcpserver.Deps{
@@ -213,7 +226,11 @@ func main() {
 	// the "default answer" of the machine_connect P1 reservation (AD-026).
 	// Sessions/handles/docker axis untouched; a broken config keeps the
 	// current one in charge.
-	sup := &machineSupervisor{remoteBe: remoteBe, backends: namedBackends, auditRow: deployAudit}
+	// wire the real audit sink + idle-clock seed into the supervisor armed
+	// above (the early instance exists so the orchestrator's connection
+	// face can lock-view the machine set); hot-reload reuses the instance.
+	sup.auditRow = deployAudit
+	sup.seed = orch.MachineSeed
 	startHotReload(*cfgPath, sup)
 
 	ctx := context.Background()

@@ -1863,6 +1863,23 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   唯一合法的提前行刑人）；`limits.control_persist_seconds` 显式可钉（弱机
   可短），默认跟随 machine_idle（60s 下限）；⑪ **可配置尽可配置**——
   `limits.sweep_interval_seconds`（默认 30s）开放生命周期心跳节拍
+- 修订（2026-12-23 第二轮，整体复审 + 操作者三裁定）: ⑫ **running async =
+  忙碌机器**——忙碌判定收敛为**账本真值单源**（RUNNING 行 + live session +
+  blocking inflight 括号），machineIdlePass 在**工作闸门 W 锁下**复核
+  running 行（扫描与断开之间的 spawn 竞争窗口关闭）；带 running 句柄的机器
+  永不 parked、idle 钟重启；⑬ **queue-then-wake**——每机器一把工作闸门
+  （RWMutex）：工作操作持 R 锁全程，清扫断开取 W 锁——断开等在飞操作完成，
+  断开后排队的工作操作经 wakeForWork 自愈；⑭ **长运行提醒 parked 冻结跳过**
+  ——parked 机器的账本行是冻结真值（死亡推送收不到），对其报"运行 40 分钟"
+  是噪音：pass 跳过 parked 机器的行（ParkedMachine 纯缓存读，零拨号），
+  machine_connect 唤醒时先对账（reconcileMachineRows：WaitHandle 逐行拉
+  daemon 真值，resolved-dead 翻账 + audit，未解析保持 running 的 D-21 诚实），
+  幸存行随后诚实告警；⑮ **声明时播种空闲钟**（自复审修复：从未使用的机器
+  照样老化——"声明即最闲"，boot + hot-reload 都播）；⑯ **async 不再计数**
+  ——async busy-ness 完全归账本真值（PutHandle 失败不再泄漏"永久忙碌"钉死；
+  blocking 括号 defer 化，所有提前返回结构保证退出）；⑰ supervisor
+  backends map 加锁（reloadPass 写 vs status/sweep 读——Go map 并发读写
+  是 fatal crash），supervisor 复用单一实例（audit + seed 后接）
 - 影响: internal/config Limits+ResolveSessionIdle/ResolveMachineIdle；
   internal/orchestrator sessionRecord.lastUsed + sessionIdlePass/
   machineIdlePass + machineTouch/machineBusyEnter/Exit + MachineConnect/

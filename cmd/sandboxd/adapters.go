@@ -41,10 +41,19 @@ func (m *remoteMachine) StartCompanion(ownerID string) {
 	m.cc = m.be.NewCompanionClient(m.name, ownerID)
 }
 
+// ParkedCached reports the parked flag from the local channel state (pure
+// memory, zero network). Machines without a companion channel are thin —
+// never parked. The notify pass's frozen-truth skip rides this.
+func (m *remoteMachine) ParkedCached() bool {
+	return m.cc != nil && m.cc.Parked()
+}
+
 // UnparkConnect is the machine_connect path (AD-041): lift the parked
 // suspension and dial the companion now (explicit reconnection — the one
 // place a parked machine is allowed to wake). Reports the fresh channel
-// state; thin machines return their ControlMaster state.
+// state; thin machines return their ControlMaster state. Row reconciliation
+// for the parked window's missed deaths is the ORCHESTRATOR's job (it owns
+// the ledger) — MachineConnect runs it right after this returns active.
 func (m *remoteMachine) UnparkConnect(ctx context.Context) (string, error) {
 	if m.cc != nil {
 		m.cc.Unpark()
@@ -103,22 +112,28 @@ func (m *remoteMachine) DisconnectForget() {
 
 // machineConnAdapter routes MachineConnect/MachineDisconnect/Declared to the
 // per-machine adapters (wired once at compose; machines hot-reload under it
-// — the map holds pointers).
+// — access goes through the supervisor's lock, the map itself races).
 type machineConnAdapter struct {
-	machines map[string]*remoteMachine
+	sup *machineSupervisor
+}
+
+func (a *machineConnAdapter) lookup(machine string) (*remoteMachine, bool) {
+	backends := a.sup.view()
+	rm, ok := backends[machine]
+	return rm, ok && rm != nil
 }
 
 func (a *machineConnAdapter) Connect(ctx context.Context, machine string) (string, error) {
-	rm, ok := a.machines[machine]
-	if !ok || rm == nil {
+	rm, ok := a.lookup(machine)
+	if !ok {
 		return "", fmt.Errorf("machine %q not declared", machine)
 	}
 	return rm.UnparkConnect(ctx)
 }
 
 func (a *machineConnAdapter) Disconnect(machine string) error {
-	rm, ok := a.machines[machine]
-	if !ok || rm == nil {
+	rm, ok := a.lookup(machine)
+	if !ok {
 		return fmt.Errorf("machine %q not declared", machine)
 	}
 	rm.Disconnect()
@@ -126,12 +141,23 @@ func (a *machineConnAdapter) Disconnect(machine string) error {
 }
 
 func (a *machineConnAdapter) Declared() []string {
-	out := make([]string, 0, len(a.machines))
-	for name := range a.machines {
+	backends := a.sup.view()
+	out := make([]string, 0, len(backends))
+	for name := range backends {
 		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ParkedMachine reads the parked flag from the local cache (pure memory —
+// never dials; the notify pass's frozen-truth skip rides it).
+func (a *machineConnAdapter) ParkedMachine(name string) bool {
+	rm, ok := a.lookup(name)
+	if !ok {
+		return false
+	}
+	return rm.ParkedCached()
 }
 
 // ArmDeployer wires the unattended deploy pipeline for this machine

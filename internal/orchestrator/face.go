@@ -77,6 +77,14 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 	// machine idle bookkeeping (AD-041): work resets the idle clock
 	o.machineTouch(target)
 	id := o.idFor(target)
+	// work gate (ruling 2 queue-then-wake): hold the machine's R-lock for
+	// the whole op — the idle sweep's disconnect (W-lock) either waits for
+	// us, or we queued behind it and self-heal via wakeForWork downstream.
+	// Docker envs share the gate map harmlessly (their disconnects never
+	// contend, but exec/family on docker still get uniform bookkeeping).
+	gate := o.machineGate(target)
+	gate.RLock()
+	defer gate.RUnlock()
 	if async {
 		af, ok := be.(asyncExecFace)
 		if !ok {
@@ -119,9 +127,10 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 		// ledger = the platform's record of what we manage (AD-030): a
 		// running async process is ours the moment it exists. Write-ahead —
 		// if we crash here, the ledger row (created) is the recovery seed.
-		// The machine counts as busy until the handle dies: the async
-		// bracket ends in markHandleDead (companion ledger truth).
-		o.machineBusyEnter(target)
+		// Async busy-ness is LEDGER truth (no counter bracket): the sweep
+		// re-checks running rows under the machine's work gate, and a
+		// PutHandle failure here can no longer leak a "busy forever" pin
+		// (2026-12-23 self-review fix).
 		exeEnv := "docker"
 		if _, isComp := be.(interface {
 			ReconcileLedger(ctx context.Context) ([]map[string]any, error)
@@ -153,10 +162,10 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 		opts.Timeout = o.execTimeout
 	}
 	// blocking bracket (AD-041 ruling 2): the idle clock restarts when the
-	// command returns
+	// command returns — defer so every early return exits honestly
 	o.machineBusyEnter(target)
+	defer o.machineBusyExit(target)
 	res, err := ef.Exec(ctx, id, cmd, opts)
-	o.machineBusyExit(target)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +193,11 @@ func (o *Orchestrator) FileRead(ctx context.Context, machine, path string) (stri
 	if !ok {
 		return "", fmt.Errorf("machine %q does not support files", machine)
 	}
-	o.machineTouch(lastSeg(string(id))) // idle clock reset (AD-041)
+	name := lastSeg(string(id))
+	o.machineTouch(name) // idle clock reset (AD-041)
+	gate := o.machineGate(name)
+	gate.RLock()
+	defer gate.RUnlock()
 	return ff.ReadFile(ctx, id, path)
 }
 
@@ -197,7 +210,11 @@ func (o *Orchestrator) FileWrite(ctx context.Context, machine, path, content str
 	if !ok {
 		return fmt.Errorf("machine %q does not support files", machine)
 	}
-	o.machineTouch(lastSeg(string(id))) // idle clock reset (AD-041)
+	name := lastSeg(string(id))
+	o.machineTouch(name) // idle clock reset (AD-041)
+	gate := o.machineGate(name)
+	gate.RLock()
+	defer gate.RUnlock()
 	return ff.WriteFile(ctx, id, path, content)
 }
 
@@ -250,6 +267,10 @@ func (o *Orchestrator) FileSearch(ctx context.Context, p shell.SearchParams, mac
 		return nil, fmt.Errorf("machine %q does not support the builtin search engine", name)
 	}
 	id := o.idFor(name)
+	o.machineTouch(name) // idle clock reset (AD-041; parity with the file family)
+	gate := o.machineGate(name)
+	gate.RLock()
+	defer gate.RUnlock()
 	if p.SearchType == "" {
 		p.SearchType = "content"
 	}
@@ -1106,16 +1127,9 @@ func (o *Orchestrator) markHandleDead(handleID string, terminal string) {
 		return
 	}
 	o.auditEvent("", "process_event", "handle dead", handleID+" "+terminal)
-	// async bracket ends (AD-041): the handle's machine is idle-eligible
-	// again from now (the sweep re-checks running rows before parking, so
-	// an env-only miss here stays safe)
-	if h, err := o.store.GetHandle(handleID); err == nil {
-		env := string(h.EnvID)
-		if i := strings.LastIndexByte(env, ':'); i >= 0 && i < len(env)-1 {
-			env = env[i+1:]
-		}
-		o.machineBusyExit(env)
-	}
+	// async liveness is LEDGER truth (AD-041 revision): no counter to exit —
+	// the machine's busy-ness re-derives from running rows on every sweep,
+	// so a missed or duplicated death event cannot pin a machine busy.
 }
 
 // searchGlob / listFiles: P0 host-side walk for the docker backend (workdir
@@ -1149,6 +1163,9 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 	be := o.backendFor(name)
 	d := o.dialectFor(name)
 	o.machineTouch(name) // a session keeps its machine's connection alive (AD-041)
+	gate := o.machineGate(name)
+	gate.RLock()
+	defer gate.RUnlock()
 
 	var stdin io.WriteCloser
 	var stdout io.Reader
@@ -1247,6 +1264,9 @@ func (o *Orchestrator) ShellExecInSession(ctx context.Context, shellID, cmd stri
 		return nil, fmt.Errorf("shell %q not found (status shows the shells key)", shellID)
 	}
 	o.machineTouch(rec.s.Env) // session activity keeps the machine's idle clock fresh (AD-041)
+	gate := o.machineGate(rec.s.Env)
+	gate.RLock()
+	defer gate.RUnlock()
 	out, code, err := rec.s.Send(cmd, time.Duration(timeoutSecs)*time.Second)
 	// idle-TTL clock (AD-041): the idle window restarts when the command
 	// RETURNS (busy or not — a timed-out command still counts as activity)

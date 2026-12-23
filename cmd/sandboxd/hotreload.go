@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/hs3434/agent-sandbox/internal/config"
@@ -54,9 +55,19 @@ func startHotReload(cfgPath string, m *machineSupervisor) {
 // orchestrator by reference (namedBackendsAsAny hands out the same
 // pointers), so pass results are visible to every tool call immediately.
 type machineSupervisor struct {
+	mu       sync.Mutex // guards backends (reloadPass writes, status/sweeps read — map races are fatal, 2026-12-23 review)
 	remoteBe *remote.Backend
 	backends map[string]*remoteMachine
 	auditRow func(row deploy.AuditRow)
+	seed     func(name string) // orchestrator idle-clock seed (wired after New; nil-safe)
+}
+
+// view returns the backends map under lock (callers must NOT retain the map
+// beyond the call — copy or re-lock for iteration).
+func (m *machineSupervisor) view() map[string]*remoteMachine {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.backends
 }
 
 // reloadPass re-reads the config and reconciles the machine set. The
@@ -74,6 +85,8 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 	// the next reconnect — honest, eventually-consistent.
 	retention := cfg.ResolveCaptureRetention()
 
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	added, removed := 0, 0
 	// removed: in the running set but no longer declared
 	for name := range m.backends {
@@ -106,6 +119,9 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 			log.Printf("hot-reload: machine %q connect failed (will retry lazily): %v", name, err)
 		}
 		m.remoteBe.SetControlPersist(name, cfg.ResolveControlPersist(cfg.ResolveMachineIdle()))
+		if m.seed != nil {
+			m.seed(name) // declaration-time idle clock (never-used machines age too)
+		}
 		rm := remoteMachine{be: m.remoteBe, name: name, axis: mcfg.Axis()}
 		rm.StartCompanion("default")              // D-18 owner id
 		rm.cc.SetCaptureRetentionHours(retention) // D-38 knob delivery
