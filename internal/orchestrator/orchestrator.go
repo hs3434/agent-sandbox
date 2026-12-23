@@ -546,13 +546,18 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 	}
 	n := 0
 	// ONE decision point (operator ruling 2026-12-23, Q1): the scan and the
-	// disconnect happen inside the machine's gate W-lock — the gate IS the
-	// block-new-work lock. A work op arriving mid-decision queues on the
-	// R-lock and self-heals via wakeForWork AFTER the disconnect; there is
-	// no scan→act gap left to re-check, so the re-check is gone.
+	// disconnect happen inside the machine's gate — the gate IS the
+	// block-new-work lock. TryLock, not Lock (operator follow-up: a long
+	// session Send may hold the R-lock for hours; a blocking sweep would
+	// wedge the shared heartbeat AND park a genuinely busy machine).
+	// TryLock failure = an op is in flight = busy machine = skip; the op's
+	// return restarts the idle clock, so the machine re-enters candidacy
+	// on a later tick.
 	for _, name := range o.machineConn.Declared() {
 		gate := o.machineGate(name)
-		gate.Lock() // blocks new work for this machine until the decision lands
+		if !gate.TryLock() {
+			continue // op in flight: busy, honest skip (clock restarts on its return)
+		}
 		func() {
 			defer gate.Unlock()
 			o.mu.Lock()

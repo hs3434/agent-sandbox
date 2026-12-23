@@ -59,12 +59,18 @@ type CompanionClient struct {
 	eventsOnce sync.Once
 	stopEvents chan struct{}
 
-	// remote-liveness hooks (Q2 ruling 2026-12-23): atomic because fireDown/
-	// fireUp run on the events goroutine while wiring happens at compose.
-	// down = events-bridge transport loss (remote offline), up = first
-	// healthy round after a loss. Park/unpark never fires them.
-	onDown atomic.Value // func()
-	onUp   atomic.Value // func()
+	// remote-liveness hooks (Q2 ruling 2026-12-23): atomic because wiring
+	// happens at compose while fires come from several goroutines. DOWN/UP
+	// fire ASYNC through hookQ (single dispatcher, FIFO): fireDown runs on
+	// caller goroutines too (Call's transport-error path inside work ops
+	// that hold the machine's gate R-lock — a synchronous gate-taking hook
+	// deadlocked there, live-caught 2026-12-23), and FIFO keeps down/up
+	// from reordering (an up flipping rows online must not be overwritten
+	// by a stale down).
+	onDown   atomic.Value // func()
+	onUp     atomic.Value // func()
+	hookQ    chan func()
+	hookOnce sync.Once
 
 	captureRetentionHours int    // D-38 sweep window, delivered via handshake (R3-1)
 	workdir               string // companion's relative-path anchor (~/.sandboxd/work), ack-delivered
@@ -204,16 +210,57 @@ func (c *CompanionClient) OnChannelDown(fn func()) { c.onDown.Store(fn) }
 // OnChannelUp registers the bridge-recovery callback.
 func (c *CompanionClient) OnChannelUp(fn func()) { c.onUp.Store(fn) }
 
-// fireDown/fireUp invoke the hooks (nil-safe; never under c.mu).
+// fireDown/fireUp enqueue on the ordered dispatcher (nil-safe). ASYNC BY
+// DESIGN (live-caught deadlock 2026-12-23): fireDown runs on caller
+// goroutines (Call's transport-error path) while the caller may hold the
+// machine's gate R-lock — a synchronous channelDown that takes the same
+// gate's W-lock self-deadlocks. The single dispatcher also guarantees
+// down/up ordering.
 func (c *CompanionClient) fireDown() {
-	if fn, _ := c.onDown.Load().(func()); fn != nil {
-		fn()
-	}
+	c.dispatch(func() {
+		if fn, _ := c.onDown.Load().(func()); fn != nil {
+			fn()
+		}
+	})
 }
 
 func (c *CompanionClient) fireUp() {
-	if fn, _ := c.onUp.Load().(func()); fn != nil {
-		fn()
+	c.dispatch(func() {
+		if fn, _ := c.onUp.Load().(func()); fn != nil {
+			fn()
+		}
+	})
+}
+
+// dispatch enqueues on the client's single hook dispatcher (FIFO). The
+// queue is created lazily on first fire; the dispatcher goroutine lives
+// for the client's lifetime (never parks — parked fires don't happen).
+func (c *CompanionClient) dispatch(fn func()) {
+	if fn == nil {
+		return
+	}
+	c.hookOnce.Do(func() {
+		c.hookQ = make(chan func(), 64)
+		go func() {
+			for f := range c.hookQ {
+				f()
+			}
+		}()
+	})
+	// never block the transport path: a full queue means hooks are stuck
+	// (platform wedged) — drop the oldest, keep the newest (the newest
+	// state is the one worth acting on)
+	select {
+	case c.hookQ <- fn:
+	default:
+		select {
+		case <-c.hookQ:
+		default:
+		}
+		select {
+		case c.hookQ <- fn:
+		default:
+		}
 	}
 }
 
