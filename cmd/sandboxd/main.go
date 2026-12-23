@@ -236,6 +236,12 @@ func main() {
 	// holding live processes.
 	sup.auditRow = deployAudit
 	sup.seed = orch.MachineSeed
+	// routing visibility (review round): hot-reload machines must be
+	// routable — HotAdd registers them in the orchestrator's hot layer,
+	// HotRemove masks gone names (nil → default docker route until a
+	// re-declare re-adds)
+	sup.hotAdd = orch.HotAdd
+	sup.hotRemove = func(name string) { orch.HotAdd(name, nil) }
 	wakeHook = func(machine string) {
 		envID := orch.IDFor(machine)
 		if n, err := orch.Store().MarkMachineOnline(envID); err == nil && n > 0 {

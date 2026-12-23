@@ -336,7 +336,7 @@ func splitSearchLines(s string) []string {
 
 // dialectFor picks the shell dialect of the target's OS.
 func (o *Orchestrator) dialectFor(name string) shell.Dialect {
-	if be, ok := o.backends[name]; ok {
+	if be := o.backendFor(name); be != nil {
 		if t, ok := be.(interface{ TargetInfo() (string, string) }); ok {
 			_, osType := t.TargetInfo()
 			return shell.DialectFor(osType)
@@ -467,7 +467,7 @@ func (o *Orchestrator) Status(ctx context.Context) (map[string]any, error) {
 	// machines are grouped by axis: the payload names the deployed axes
 	// (docker / ssh / ...), not an abstract category.
 	axes := map[string]map[string]any{}
-	for name, be := range o.backends {
+	for name, be := range o.backendView() {
 		row := map[string]any{}
 		if h, ok := be.(interface{ Health() string }); ok {
 			row["state"] = h.Health()
@@ -625,7 +625,8 @@ func (o *Orchestrator) pullDockerTruth(h *store.Handle, now time.Time) bool {
 		return false // TTL: burst calls don't multiply probes
 	}
 	updated := false
-	if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+	mc := o.backendFor(lastSeg(string(h.EnvID)))
+	if mc != nil {
 		if wh, ok := mc.(interface {
 			WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
 		}); ok {
@@ -688,7 +689,8 @@ func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
 	// D-39 — replaces the P1 honest refusal). Failures degrade honestly,
 	// never block: the state fields above are already the truth.
 	if h.ExeEnv == "companion" {
-		if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+		mc := o.backendFor(lastSeg(string(h.EnvID)))
+	if mc != nil {
 			if ft, isFT := mc.(interface {
 				FileTail(ctx context.Context, path string, maxBytes int64) ([]byte, error)
 			}); isFT {
@@ -804,8 +806,8 @@ func (o *Orchestrator) AsyncKill(ctx context.Context, handleID string) (map[stri
 		return map[string]any{"handle_id": handleID, "killed": true,
 			"note": "TERM→KILL dispatched in-container; async_list/async_read pull the resolved truth"}, nil
 	}
-	mc, hasMC := o.backends[lastSeg(string(h.EnvID))]
-	if !hasMC {
+	mc := o.backendFor(lastSeg(string(h.EnvID)))
+	if mc == nil {
 		audit("async_kill refused", "machine channel missing")
 		return nil, fmt.Errorf("not_found: machine %q not connected", lastSeg(string(h.EnvID)))
 	}
@@ -858,7 +860,7 @@ func (o *Orchestrator) ResurrectBootReapers() int {
 			o.pullCache = map[string]time.Time{}
 		}
 		o.mu.Unlock()
-		if b, ok := o.backends[lastSeg(string(h.EnvID))].(interface {
+		if b, ok := o.backendFor(lastSeg(string(h.EnvID))).(interface {
 			ReapHandleByID(handleID string) bool
 		}); ok && b.ReapHandleByID(h.ID) {
 			n++
@@ -878,7 +880,8 @@ func (o *Orchestrator) HandleState(handleID string) (map[string]any, error) {
 		return nil, fmt.Errorf("handle %q: %w", handleID, err)
 	}
 	if h.State == "running" && h.ExeEnv == "companion" {
-		if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+		mc := o.backendFor(lastSeg(string(h.EnvID)))
+	if mc != nil {
 			if wh, ok := mc.(interface {
 				WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
 			}); ok {
@@ -929,7 +932,7 @@ const (
 
 // machineMode resolves the current mode enum for a machine (T2).
 func (o *Orchestrator) machineMode(name string) MachineMode {
-	if mc, ok := o.backends[name]; ok {
+	if mc := o.backendFor(name); mc != nil {
 		if c, ok := mc.(interface{ CompanionState() string }); ok && c.CompanionState() == "active" {
 			return ModeCompanion
 		}
@@ -1011,7 +1014,11 @@ func (o *Orchestrator) WorkdirFor(name string) string {
 // (machine-is-env). Never blocks: pure disclosure.
 func (o *Orchestrator) PathDurable(machine, path string) bool {
 	name := o.machineOrDefault(machine)
-	if _, isRemote := o.backends[name]; isRemote {
+	// remote machine (a backend registered under this name that is not the
+	// docker default) = whole machine durable; docker (or a masked hot
+	// entry falling back to the docker default) = workspace-zone durability
+	be := o.backendFor(name)
+	if be != nil && be != o.backend {
 		return true
 	}
 	p := filepath.ToSlash(path)
@@ -1043,11 +1050,50 @@ func (o *Orchestrator) machineRunningHandles(machine string) int {
 	return n
 }
 
+// backendView merges the boot snapshot with the hot-reload layer (hot
+// wins; nil entries mask removed machines). Callers iterate or read-only
+// — the map is a fresh merge, safe to range without holding locks.
+func (o *Orchestrator) backendView() map[string]any {
+	out := make(map[string]any, len(o.backends)+4)
+	for k, v := range o.backends {
+		out[k] = v
+	}
+	o.hotMu.Lock()
+	for k, v := range o.hotBackends {
+		out[k] = v // nil masks
+	}
+	o.hotMu.Unlock()
+	return out
+}
+
 func (o *Orchestrator) backendFor(name string) any {
+	// hot-reload layer first (ruling 2026-12-23: machines added at runtime
+	// must route; a same-name re-declare/removed machine MASKS the boot
+	// snapshot — nil = known-but-gone)
+	o.hotMu.Lock()
+	hot, hotSeen := o.hotBackends[name]
+	o.hotMu.Unlock()
+	if hotSeen {
+		if hot == nil {
+			return o.backend // masked: removed/re-declared, default route
+		}
+		return hot
+	}
 	if be, ok := o.backends[name]; ok {
 		return be
 	}
 	return o.backend // default route = docker
+}
+
+// HotAdd registers a hot-reload machine in the routing view (compose-side
+// reloadPass calls it per added/changed machine). Nil value = masked.
+func (o *Orchestrator) HotAdd(name string, be any) {
+	o.hotMu.Lock()
+	defer o.hotMu.Unlock()
+	if o.hotBackends == nil {
+		o.hotBackends = map[string]any{}
+	}
+	o.hotBackends[name] = be
 }
 
 func (o *Orchestrator) idFor(name string) resource.ResourceID {

@@ -55,11 +55,13 @@ func startHotReload(cfgPath string, m *machineSupervisor) {
 // orchestrator by reference (namedBackendsAsAny hands out the same
 // pointers), so pass results are visible to every tool call immediately.
 type machineSupervisor struct {
-	mu       sync.Mutex // guards backends (reloadPass writes, status/sweeps read — map races are fatal, 2026-12-23 review)
-	remoteBe *remote.Backend
-	backends map[string]*remoteMachine
-	auditRow func(row deploy.AuditRow)
-	seed     func(name string) // orchestrator idle-clock seed (wired after New; nil-safe)
+	mu        sync.Mutex // guards backends (reloadPass writes, status/sweeps read — map races are fatal, 2026-12-23 review)
+	remoteBe  *remote.Backend
+	backends  map[string]*remoteMachine
+	auditRow  func(row deploy.AuditRow)
+	seed      func(name string)         // orchestrator idle-clock seed (wired after New; nil-safe)
+	hotAdd    func(name string, be any) // orchestrator routing-view registration (hot machines)
+	hotRemove func(name string)         // orchestrator routing-view mask (removed machines)
 }
 
 // view returns the backends map under lock (callers must NOT retain the map
@@ -95,6 +97,9 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 		}
 		m.remoteBe.Disconnect(name) // forget-path: registration dropped
 		delete(m.backends, name)
+		if m.hotRemove != nil {
+			m.hotRemove(name) // mask the name in the orchestrator's routing view
+		}
 		removed++
 		log.Printf("hot-reload: machine %q disconnected (declaration removed; remote companion left in place, re-declare re-adopts)", name)
 	}
@@ -128,6 +133,12 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 		rm.autoDeploy = mcfg.AutoDeploy()         // D-42 per-machine opt-out
 		rm.ArmDeployer(m.auditRow)
 		m.backends[name] = &rm
+		// routing visibility (review round): the orchestrator's boot
+		// snapshot never mutates — hot machines register in its hot layer
+		// so work routing + status see them
+		if m.hotAdd != nil {
+			m.hotAdd(name, &rm)
+		}
 		added++
 		if wasRunning {
 			added-- // re-declare is not an addition — count honesty

@@ -129,6 +129,8 @@ type Orchestrator struct {
 	notifiedMu      sync.Mutex                                               // notifiedHandles guard (sweep goroutine only, but tests race it)
 	notifiedHandles map[string]time.Time                                     // handle_id → last long-run alert (≥30min spacing, AD-041 ruling 5)
 	sweepInterval   time.Duration                                            // lifecycle heartbeat cadence (0 = 30s; config surface AD-041 revision)
+	hotMu           sync.Mutex                                               // guards hotBackends (hot-reload added machines; the boot snapshot map never mutates)
+	hotBackends     map[string]any                                           // machines added via hot-reload (read-merged after the boot snapshot; removed ones masked)
 }
 
 // New validates deps and returns the composed orchestrator.
@@ -488,7 +490,7 @@ func (o *Orchestrator) probePgidCmd(machine string, pgid int) string {
 // osTypeFor reads the machine's OS from its TargetInfo face ("" = unknown,
 // posix assumed — matching dialectFor's default).
 func (o *Orchestrator) osTypeFor(name string) (bool, string) {
-	if be, ok := o.backends[name]; ok {
+	if be := o.backendFor(name); be != nil {
 		if t, ok2 := be.(interface{ TargetInfo() (string, string) }); ok2 {
 			_, osType := t.TargetInfo()
 			return true, osType
@@ -795,7 +797,8 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 		var running bool
 		var exitCode int
 		if h.ExeEnv == "companion" {
-			if mc, ok := o.backends[lastSeg(string(h.EnvID))]; ok {
+			mc := o.backendFor(lastSeg(string(h.EnvID)))
+	if mc != nil {
 				if wh, ok := mc.(interface {
 					WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
 				}); ok {
