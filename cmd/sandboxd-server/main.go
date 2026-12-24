@@ -181,8 +181,15 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, shutdownSignals...)
 
+	// graceful-exit kill-all (operator ruling 2026-12-24): the old
+	// generation terminates its own children BEFORE exiting, so the next
+	// generation's boot sweep judges rows it never has to kill by
+	// inherited (recyclable) pids. Windows: job-registry terminates (safe);
+	// unix: process-group SIGKILL. Runs before the listener close so an
+	// in-flight spawn can't sneak past the sweep.
 	go func() {
 		<-stop
+		sup.KillAllRunning()
 		cleanup()
 		os.Exit(0)
 	}()
@@ -595,6 +602,9 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 	case "shutdown":
 		resp.Result = map[string]any{"ok": true}
 		log.Printf("shutdown requested by client")
+		// kill our children FIRST (ruling 2026-12-24), then the platform
+		// cleanup + exit — the deploy swap path lands here on tier1
+		sup.KillAllRunning()
 		go requestShutdown()
 	default:
 		resp.Error = &protocol.ProtoError{

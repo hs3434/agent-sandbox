@@ -104,15 +104,20 @@ func NewSupervisor(dir string) (*Supervisor, error) {
 			continue // torn row: skip, never crash boot
 		}
 		if p.State == ProcRunning {
-			// generation sweep (operator ruling 2026-12-23, uniform
-			// windows model): a manager generation owns its children's
-			// LIVES — a new generation does NOT adopt the old one's.
-			// Kill best-effort (windows: the job closed with the dead
-			// daemon, tree already gone — no-op; unix: SIGKILL the
-			// process group), then judge honestly: exit_unknown (killed
-			// or died unwatched — the exit code is unknowable either
-			// way, and never fabricated).
-			_ = killProcFamily(p.PGID)
+			// generation sweep (operator ruling 2026-12-23, refined
+			// 2026-12-24 — kill-then-judge WITHOUT cross-generation pid
+			// trust): the new generation does NOT adopt the old one's
+			// children, but it also must NOT kill by recorded pgid — that
+			// pid is the OLD generation's kernel identity. On windows the
+			// job died with the old daemon (KILL_ON_JOB_CLOSE), so the
+			// tree is ALREADY gone and the pid number may have been
+			// recycled by an innocent process — a raw-pid kill here is a
+			// wrong-kill. On unix the pid may equally be reused after
+			// wraparound. So: NO kill based on inherited identity. Judge
+			// only — exit_unknown ("the old generation's exit code died
+			// with it") — and leave termination to the dead generation's
+			// own guarantees (windows: job close; unix: graceful-exit
+			// kill-all) or the operator.
 			p.State = ProcUnknown
 			p.ExitedAt = now()
 			s.procs[p.HandleID] = &p
@@ -296,6 +301,35 @@ func (s *Supervisor) Start() {
 func (s *Supervisor) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.loopDone // closed at construction (never started) or by loop exit (joined)
+}
+
+// KillAllRunning terminates every RUNNING child using THIS generation's
+// own kernel identities (operator ruling 2026-12-24: "the old generation
+// kills all its children itself, then updates"): windows — TerminateJobObject
+// through the in-memory job registry (no raw-pid fallback: an unregistered
+// pid is not ours to kill); unix — SIGKILL the forked process groups. The
+// row states are LEFT to the reaper/next-boot sweep (kills land async on
+// windows; judging here would race the dying children). Called on graceful
+// shutdown so a deploy swap never leaves children to be misjudged by the
+// next generation (the boot sweep never kills by inherited pgid — the pid
+// number may belong to an innocent recycled process).
+func (s *Supervisor) KillAllRunning() {
+	s.mu.Lock()
+	type victim struct {
+		handleID string
+		pgid     int
+	}
+	var doomed []victim
+	for id, p := range s.procs {
+		if p.State == ProcRunning {
+			doomed = append(doomed, victim{id, p.PGID})
+			s.killMarks[id] = true // mark-before-kill (R2-7) — reaper reads intent
+		}
+	}
+	s.mu.Unlock()
+	for _, v := range doomed {
+		_ = killProcFamily(v.pgid) // windows: job registry (safe); unix: -pgid
+	}
 }
 
 // OnDead registers the death-notification callback (events push).
