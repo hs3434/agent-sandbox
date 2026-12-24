@@ -10,12 +10,14 @@ import (
 	"github.com/hs3434/agent-sandbox/pkg/resource"
 )
 
-// Early-death latch regression (2026-12-24 prod finding): a companion push
-// verdict can land while the spawn RPC is still in flight — before the
-// write-ahead PutHandle. The old unknown-handle branch audited "(unrecorded)"
-// and DROPPED the verdict, leaving a stale-running row that only a later
-// reconcile flipped. The latch holds it; the spawn path's consume drains it,
-// so the row is born dead and the very first async_read tells the truth.
+// Early-verdict regression (2026-12-24 prod finding, operator ruling ㊼
+// no-latch design): a companion push verdict can land while the spawn RPC is
+// still in flight — before the write-ahead PutHandle. The verdict now writes
+// a terminal placeholder row immediately (PutHandleDead); the spawn path's
+// later PutHandle enriches the row while the dead state sticks. No in-memory
+// queue, no wall-clock comparison — causality is the row's terminal
+// stickiness (daemon/platform clocks drift; a timestamp race would reinvent
+// the bug on every skew).
 
 // earlyDeathBackend fires the death hook BEFORE ExecAsync returns — the
 // concurrent-push race shape, deterministic in one goroutine. The hook is
@@ -30,11 +32,10 @@ func (e *earlyDeathBackend) Exec(_ context.Context, _ resource.ResourceID, _ str
 	return container.ExecResult{}, nil
 }
 
-// Kill completes the asyncExecFace; ReconcileLedger marks the stub as a
-// companion-axis backend (exeEnv routing in ShellExec's async branch reads
-// this face's presence).
 func (e *earlyDeathBackend) Kill(_ context.Context, _ resource.ResourceID, _ int) error { return nil }
 
+// ReconcileLedger marks the stub as a companion-axis backend (exeEnv
+// routing in ShellExec's async branch reads this face's presence).
 func (e *earlyDeathBackend) ReconcileLedger(_ context.Context) ([]map[string]any, error) {
 	return nil, nil
 }
@@ -47,7 +48,7 @@ func (e *earlyDeathBackend) ExecAsync(_ context.Context, id resource.ResourceID,
 	return h, nil
 }
 
-func TestEarlyDeathVerdictLatchedIntoBornDeadRow(t *testing.T) {
+func TestEarlyVerdictWritesBornDeadRow(t *testing.T) {
 	h := newHarness(t)
 	eb := &earlyDeathBackend{fakeBackend: h.fb}
 	eb.deadFn = h.orch.markHandleDead // compose-time wiring (hook at construction)
@@ -62,29 +63,33 @@ func TestEarlyDeathVerdictLatchedIntoBornDeadRow(t *testing.T) {
 		t.Fatalf("handle id = %q", hid)
 	}
 
-	// POSITIVE arm: the row is born DEAD — the first read tells the truth,
-	// no running flicker, no waiting for a reconcile pass.
+	// POSITIVE arm: the row is born DEAD with full spawn metadata — the
+	// placeholder row got enriched by the write-ahead PutHandle without a
+	// running flicker, and the very first read tells the truth.
 	row, err := h.st.GetHandle(hid)
 	if err != nil {
 		t.Fatalf("get handle: %v", err)
 	}
 	if row.State != "dead" {
-		t.Fatalf("early-death row = %s (%s), want dead — verdict was dropped, not latched", row.State, row.ExitReason)
+		t.Fatalf("early-verdict row = %s (%s), want dead — the running write overwrote the verdict", row.State, row.ExitReason)
 	}
 	if row.ExitReason != "exit_unknown" {
 		t.Fatalf("exit_reason = %q, want exit_unknown", row.ExitReason)
 	}
-	// the latch path itself must have fired (anti-vacuity: proves the fix
-	// ran, not some coincidence of ordering)
+	if row.PGID != 4242 || row.Cmd != "sleep 90" || row.ExeEnv != "companion" {
+		t.Fatalf("placeholder row not enriched: pgid=%d cmd=%q backend=%q", row.PGID, row.Cmd, row.ExeEnv)
+	}
+	// the early-verdict path itself must have fired (anti-vacuity: proves
+	// the fix ran, not some coincidence of ordering)
 	evs, _ := h.bus.Query(audit.Query{Limit: 200})
-	latchApplied := false
+	fired := false
 	for _, e := range evs {
-		if e.Action == "early-death latch applied" && strings.Contains(e.Detail, hid) {
-			latchApplied = true
+		if e.Action == "handle dead (early verdict, row pending)" && strings.Contains(e.Detail, hid) {
+			fired = true
 		}
 	}
-	if !latchApplied {
-		t.Fatal("no 'early-death latch applied' audit — latch did not participate")
+	if !fired {
+		t.Fatal("no 'early verdict, row pending' audit — the early path did not participate")
 	}
 }
 
@@ -105,13 +110,13 @@ func (s *spawnOnlyBackend) ExecAsync(_ context.Context, id resource.ResourceID, 
 	return &container.Handle{ID: "cp-healthy-1", EnvID: id, PGID: 4243, Cmd: "sleep 90", State: container.HandleRunning}, nil
 }
 
-func TestHealthySpawnUnaffectedByLatch(t *testing.T) {
+func TestHealthySpawnUnaffectedByEarlyVerdictPath(t *testing.T) {
 	h := newHarness(t)
 	h.orch.backends["loop"] = &spawnOnlyBackend{fakeBackend: h.fb}
 
 	// NEGATIVE arm (anti-vacuity pair, same surface): without an early
-	// verdict the row must stay RUNNING — the latch drain must be a no-op,
-	// never a false death on a healthy spawn.
+	// verdict the row must be a normal RUNNING row — the early path must be
+	// a no-op, never a false death on a healthy spawn.
 	res, err := h.orch.ShellExec(context.Background(), "loop", "", true, 0, "sleep 90")
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
@@ -122,13 +127,13 @@ func TestHealthySpawnUnaffectedByLatch(t *testing.T) {
 		t.Fatalf("get handle: %v", err)
 	}
 	if row.State != "running" {
-		t.Fatalf("healthy row = %s (%s), want running — the latch leaked a false death", row.State, row.ExitReason)
+		t.Fatalf("healthy row = %s (%s), want running — the early path leaked a false death", row.State, row.ExitReason)
 	}
-	// and no latch events for this id
+	// and no early-verdict events for this id
 	evs, _ := h.bus.Query(audit.Query{Limit: 200})
 	for _, e := range evs {
-		if strings.Contains(e.Detail, hid) && strings.Contains(e.Detail, "latch") {
-			t.Fatalf("latch event on a healthy spawn: %s", e.Detail)
+		if strings.Contains(e.Detail, hid) && strings.Contains(e.Action, "early verdict") {
+			t.Fatalf("early-verdict event on a healthy spawn: %s", e.Detail)
 		}
 	}
 }

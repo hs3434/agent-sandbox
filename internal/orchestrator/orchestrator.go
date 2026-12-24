@@ -101,28 +101,14 @@ type Deps struct {
 // plus named backends (ssh machines from sandbox.yaml, AD-026 selector
 // semantics).
 type Orchestrator struct {
-	mu            sync.Mutex
-	sessions      map[string]*sessionRecord
-	sessCtx       context.Context // lives as long as the process; sessions outlive individual tool calls
-	sessCtxCancel context.CancelFunc
-	store         *store.Store
-	audit         *audit.Bus
-	backend       lifecycleOps
-	backends      map[string]any // machine name -> backend (ssh machines)
-	// pendingVerdicts: early-death latch (2026-12-24 prod finding). The
-	// death push rides the events channel (concurrent with the spawn RPC's
-	// return), so a process that dies within milliseconds can deliver its
-	// verdict BEFORE the spawn path's write-ahead PutHandle lands. The old
-	// unknown-handle branch audited "(unrecorded)" and dropped the verdict,
-	// leaving a stale-running row that only a later reconcile could flip.
-	// Latch instead: verdicts for handles with no row yet wait in a small
-	// ring; the ledger write consumes its own latch. Ring (not map) so a
-	// pathological spawner with a dead ledger cannot grow memory unbounded;
-	// restart drops the latch, and boot reconcileHandles re-arms the reapers
-	// whose daemon truth re-judges any stale rows — the recovery seed logic
-	// (AD-030) is unchanged.
-	pendingMu       sync.Mutex
-	pendingVerdicts []pendingVerdict // FIFO ring, capped
+	mu              sync.Mutex
+	sessions        map[string]*sessionRecord
+	sessCtx         context.Context // lives as long as the process; sessions outlive individual tool calls
+	sessCtxCancel   context.CancelFunc
+	store           *store.Store
+	audit           *audit.Bus
+	backend         lifecycleOps
+	backends        map[string]any // machine name -> backend (ssh machines)
 	workHome        string
 	workHomeHost    string // host view, WorkdirFor display only (§13.1)
 	tenant          string
@@ -144,13 +130,6 @@ type Orchestrator struct {
 	sweepInterval   time.Duration                                            // lifecycle heartbeat cadence (0 = 30s; config surface AD-041 revision)
 	hotMu           sync.Mutex                                               // guards hotBackends (hot-reload added machines; the boot snapshot map never mutates)
 	hotBackends     map[string]any                                           // machines added via hot-reload (read-merged after the boot snapshot; removed ones masked)
-}
-
-// pendingVerdict is one latched early-death report awaiting its ledger row.
-type pendingVerdict struct {
-	handleID string
-	terminal string
-	at       time.Time
 }
 
 // New validates deps and returns the composed orchestrator.

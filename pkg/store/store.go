@@ -219,14 +219,40 @@ func (s *Store) RemoveResource(id resource.ResourceID) error {
 
 // PutHandle records a new async process handle.
 func (s *Store) PutHandle(h Handle) error {
+	// Terminal-state stickiness (2026-12-24 early-death ruling): a death
+	// verdict can land BEFORE the spawn path's write-ahead row (the push
+	// rides the events channel, concurrent with the RPC return). The early
+	// verdict inserts its own dead row; when the spawn's running write then
+	// arrives, the STATE stays dead — only the metadata (env/pgid/cmd/
+	// backend) enriches the row. The comparison is deliberately causal (the
+	// terminal row already exists for THIS handle id), never wall-clock:
+	// daemon and platform clocks drift, and a timestamp race would reinvent
+	// the bug on every skew.
 	_, err := s.db.Exec(
 		`INSERT INTO handles (id, env_id, pgid, cmd, state, exit_reason, backend, created_at)
 		 VALUES (?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
-		   state=excluded.state, exit_reason=excluded.exit_reason,
+		   env_id=excluded.env_id, pgid=excluded.pgid, cmd=excluded.cmd, backend=excluded.backend,
+		   state = CASE WHEN handles.state = 'dead' THEN handles.state ELSE excluded.state END,
+		   exit_reason = CASE WHEN handles.state = 'dead' THEN handles.exit_reason ELSE excluded.exit_reason END,
 		   shown = CASE WHEN handles.state <> excluded.state THEN 0 ELSE handles.shown END`,
 		h.ID, string(h.EnvID), h.PGID, h.Cmd, h.State, h.ExitReason, h.ExeEnv,
 		nowOr(h.CreatedAt))
+	return err
+}
+
+// PutHandleDead inserts a death row for a handle the platform has never
+// ledgered — the early-verdict path (death push beat the spawn write-ahead).
+// The row is born terminal; the spawn path's later PutHandle enriches it
+// with env/pgid/cmd while the dead state sticks (PutHandle's guard).
+// INSERT OR IGNORE: a concurrent double-verdict loses the second time, the
+// first row's verdict stands.
+func (s *Store) PutHandleDead(id, reason string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO handles (id, env_id, pgid, cmd, state, exit_reason, backend, created_at)
+		 VALUES (?, '', 0, '', 'dead', ?, '', ?)
+		 ON CONFLICT(id) DO NOTHING`,
+		id, reason, nowOr(""))
 	return err
 }
 

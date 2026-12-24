@@ -2009,16 +2009,22 @@ dead），持续两个月才被全项目审计暴露。纪律：
   工具表 17/5→21/7、幽灵 shell_list 行注记 D-34 吸收、修订链头部
   停在 v3.35 而节内裁定已到 ㊷（头部现指向裁定链）、events schema
   "0 = from start" 改 TAIL 语义（2026-12-21 修复后行为）
-- 修订（2026-12-24 生产测试轮 ㊼）: **早逝判决锁存器**——生产压测抓到
-  实案：companion 死亡推送走 events 通道（与 spawn RPC 回程并发），
-  毫秒级死亡进程的 verdict 先于 write-ahead PutHandle 落地，旧 unknown
-  分支审 "handle dead (unrecorded)" 后**静默丢弃判决**，行以 stale-
-  running 落账（等下次对账才翻正）。修复 = pendingVerdict FIFO 环
-  （cap 64，死账本病态不涨内存）：markHandleDead 对无行的句柄**锁存**
-  判决；spawn 路径 PutHandle 后立即 consumePendingVerdict——行**出生
-  即死**，首次 async_read 说真话，无 running 闪烁。回归测试按 §15.1
-  正反配对（早死替身在 ExecAsync 返回前触发钩子 → 正臂断言 born-dead
-  + 锁存审计事件在案；健康替身 → 反臂断言零锁存泄漏）
+- 修订（2026-12-24 生产测试轮 ㊼, v2 操作人裁定）: **早逝判决直写**——
+  生产压测抓到实案：companion 死亡推送走 events 通道（与 spawn RPC 回
+  程并发），毫秒级死亡进程的 verdict 先于 write-ahead PutHandle 落地，
+  旧 unknown 分支审 "handle dead (unrecorded)" 后**静默丢弃判决**，行
+  以 stale-running 落账（影响面：后台对账 2min 节流，最坏 2 分钟假
+  running，且有连接边界对账兜底）。初版用内存锁存器（FIFO 环+落账消
+  费），操作人裁定改为**直写方案**：verdict 无行时立即 PutHandleDead
+  落终态占位行；spawn 的 running 写入 ON CONFLICT 时**状态让位**（终
+  态粘滞：dead 不被 running 覆盖，只吸收 env/pgid/cmd/backend 元数据）。
+  因果判定 = 行内终态粘滞（同一句柄 id 的行已存在即为先），**明确不比
+  对任何墙上时钟**——daemon 与平台时钟有漂移，时间戳比较会在每次偏斜
+  时重现此 bug。双重判决 INSERT OR IGNORE 首-row 站立。回归测试 §15.1
+  正反配对三层：store 粘滞单测（verdict→running 写入 → 仍 dead + 元
+  数据齐全；正常序 + 双重判决）；orchestrator 早死替身（ExecAsync 返
+  回前触发钩子 → born-dead + 早到判决审计在案 + 元数据齐全）；健康替
+  身 → 零早到路径泄漏
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到

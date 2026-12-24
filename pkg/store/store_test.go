@@ -201,3 +201,48 @@ func TestValidHandleID(t *testing.T) {
 		t.Errorf("IsShellHandle routing wrong")
 	}
 }
+
+func TestTerminalStickinessVsLateRunningWrite(t *testing.T) {
+	// early-verdict ordering (operator ruling ㊼): verdict first (PutHandleDead
+	// placeholder), then the spawn's running write — the state must stay dead,
+	// only metadata enriches. No wall-clock comparison anywhere: causality is
+	// the terminal row already existing.
+	s := newTestStore(t)
+	if err := s.PutHandleDead("h-stick", "exit_unknown"); err != nil {
+		t.Fatalf("PutHandleDead: %v", err)
+	}
+	if err := s.PutHandle(Handle{ID: "h-stick", EnvID: "m:exec_env:x", PGID: 7,
+		Cmd: "sleep 9", State: HandleRunning, ExeEnv: "companion"}); err != nil {
+		t.Fatalf("late running PutHandle: %v", err)
+	}
+	h, err := s.GetHandle("h-stick")
+	if err != nil {
+		t.Fatalf("GetHandle: %v", err)
+	}
+	if h.State != HandleDead || h.ExitReason != "exit_unknown" {
+		t.Fatalf("terminal not sticky: %s/%s", h.State, h.ExitReason)
+	}
+	if h.PGID != 7 || h.Cmd != "sleep 9" {
+		t.Fatalf("metadata not enriched: pgid=%d cmd=%q", h.PGID, h.Cmd)
+	}
+
+	// normal order untouched: running first, dead verdict later — flips fine
+	if err := s.PutHandle(Handle{ID: "h-normal", EnvID: "m:exec_env:x", PGID: 8,
+		Cmd: "sleep 9", State: HandleRunning, ExeEnv: "docker"}); err != nil {
+		t.Fatalf("normal PutHandle: %v", err)
+	}
+	if err := s.MarkHandleDead("h-normal", "exited(0)"); err != nil {
+		t.Fatalf("MarkHandleDead: %v", err)
+	}
+	if h, _ := s.GetHandle("h-normal"); h.State != HandleDead {
+		t.Fatalf("normal death flow broken: %s", h.State)
+	}
+
+	// double verdict: first row stands (INSERT OR IGNORE loses the second)
+	if err := s.PutHandleDead("h-stick", "exited(7)"); err != nil {
+		t.Fatalf("second verdict: %v", err)
+	}
+	if h, _ := s.GetHandle("h-stick"); h.ExitReason != "exit_unknown" {
+		t.Fatalf("double verdict overwrote: %s", h.ExitReason)
+	}
+}
