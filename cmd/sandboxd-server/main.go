@@ -421,15 +421,26 @@ outer:
 			// digits/sig: — encoding-neutral content. Set-Content without
 			// -Encoding on PS 5.1 writes ASCII for pure-ASCII payloads,
 			// which the reaper's TrimSpace+digits parse reads fine.
+			// D-46 (2026-12-24 forensics finding): the user cmd runs INSIDE
+			// a child powershell -Command — `exit 0` as the whole wrapper
+			// used to kill the script itself, so the accounting lines
+			// below never ran and every exit-bearing command landed
+			// exit_unknown with an absent exit file (forensics line
+			// 17:54:46 exposed it: lifetime 481ms, exit_file absent). The
+			// child's $LASTEXITCODE is the truth; the outer wrapper always
+			// survives to write it. 128+ child codes still encode
+			// death-by-signal (sig:N-128), byte-identical to the POSIX
+			// branch's vocabulary.
 			wrapped = fmt.Sprintf(`[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-%s
+powershell -NoProfile -Command %s
 if ($LASTEXITCODE -eq $null) { $__sb_code = 0 } else { $__sb_code = $LASTEXITCODE }
-if ($__sb_code -gt 128) { Set-Content -LiteralPath %s -Value ("sig:" + ($__sb_code - 128)) -NoNewline } else { Set-Content -LiteralPath %s -Value $__sb_code -NoNewline }`, cmd, psQuote(exitPath), psQuote(exitPath))
+if ($__sb_code -gt 128) { Set-Content -LiteralPath %s -Value ("sig:" + ($__sb_code - 128)) -NoNewline } else { Set-Content -LiteralPath %s -Value $__sb_code -NoNewline }`, psQuote(cmd), psQuote(exitPath), psQuote(exitPath))
 		} else {
 			// POSIX branch: retained for the unix twin's shared builder
 			// (windows never reaches it after D-45 — shellFor answers PS
-			// or nothing).
-			wrapped = fmt.Sprintf(`%s
+			// or nothing). Same D-46 shape: cmd in a subshell so the
+			// accounting lines survive an `exit` in the user command.
+			wrapped = fmt.Sprintf(`( %s )
 __sb_code=$?
 if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$__sb_code" > %s; fi`, cmd, shQuote(exitPath), shQuote(exitPath))
 		}

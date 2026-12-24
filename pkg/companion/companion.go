@@ -20,7 +20,7 @@ import (
 // ProtoVersion mirrors pkg/protocol.ProtoVersion (contract vocabulary is
 // shared; the companion does not import the protocol codec — its framing
 // lives server-side in main.go).
-const ProtoVersion = "1.1.0"
+const ProtoVersion = "1.2.0"
 
 // DirName is the discovery directory under the remote user's home.
 const DirName = ".sandboxd-server"

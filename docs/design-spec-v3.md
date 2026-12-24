@@ -2049,7 +2049,12 @@ dead），持续两个月才被全项目审计暴露。纪律：
   DeployBudget（默认 5m）天花板（context.Background 调用者也有界）；
   joiner 的 wg.Wait 改 bounded join（超预算诚实失败，退避梯子管下次）；
   拨号循环 2s 退避。原则：**每个后台协程必须有预算，每把可竞争的锁/
-  槽位必须有天花板**——预算不足只降速，预算缺失则永久挂死
+  槽位必须有天花板**——预算不足只降速，预算缺失则永久挂死。⑥ **D-46 wrapper 记账自保**——forensics 首案即破谜：
+  `exit 0` 类命令恒 exit_unknown + exit 文件缺席的 WHY = wrapper 把
+  用户 cmd 与记账语句放同一层 shell，`exit` 终止的是 wrapper 本身，
+  记账永不执行。修：cmd 下放子结构（PS：`powershell -NoProfile
+  -Command <cmd>`；POSIX：`( cmd )` 子 shell），外层记账必活，
+  $LASTEXITCODE/$? 是真值。128+ 子码仍编码 sig:N-128，词表不变
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
