@@ -2054,7 +2054,16 @@ dead），持续两个月才被全项目审计暴露。纪律：
   用户 cmd 与记账语句放同一层 shell，`exit` 终止的是 wrapper 本身，
   记账永不执行。修：cmd 下放子结构（PS：`powershell -NoProfile
   -Command <cmd>`；POSIX：`( cmd )` 子 shell），外层记账必活，
-  $LASTEXITCODE/$? 是真值。128+ 子码仍编码 sig:N-128，词表不变
+  $LASTEXITCODE/$? 是真值。128+ 子码仍编码 sig:N-128，词表不变。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
+  内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
+  sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249
+  密码参数 / 20 ghp_ 令牌 / 1 私钥）双侧 hash 核对一致后删除；本地
+  /tmp/opencode/audit-backup 同删。脱敏方案按操作人裁定不做——退役
+  比掩码更彻底。⑧ **v0.3.0 发布**——80 提交积累：进程真值单一来源
+  （假死 oracle 三连拔 + 早到判决终态粘滞）、forensics 验尸 + D-46
+  wrapper 记账自保、部署管线四层预算（悬挂链事故）、offline 休止态、
+  §15.1 反空转纪律、死包清除
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
