@@ -74,6 +74,11 @@ type Options struct {
 	HostWorkHome string
 	Network      string // optional user-defined bridge (DNS network, §13.2)
 	Tenant       string // resource identity tenant (default: "local")
+	// ReaperProbe is the death-watch cadence for async processes (I6 layer
+	// 1, operator ruling 2026-12-24: default relaxed 500ms → 2s — probe
+	// execs cost ~1-3% core per async process at 500ms for a death-notice
+	// latency nobody needs). 0 = the reaper's own contract default.
+	ReaperProbe time.Duration
 }
 
 // Backend is the docker data-plane implementation.
@@ -83,7 +88,8 @@ type Backend struct {
 	hostWorkHome string // docker-API view: bind sources only
 	tenant       string
 	network      string
-	hookMu       sync.RWMutex // guards onHandleDead (set once at wiring, read on every async completion)
+	reaperProbe  time.Duration // death-watch cadence (0 = contract default, see ReaperProbeDefault)
+	hookMu       sync.RWMutex  // guards onHandleDead (set once at wiring, read on every async completion)
 	onHandleDead func(handleID string, terminal string)
 }
 
@@ -113,7 +119,7 @@ func Open(opts Options) (*Backend, error) {
 	if hostWorkHome == "" {
 		hostWorkHome = opts.WorkHome
 	}
-	return &Backend{cli: cli, workHome: opts.WorkHome, hostWorkHome: hostWorkHome, network: opts.Network, tenant: tenant}, nil
+	return &Backend{cli: cli, workHome: opts.WorkHome, hostWorkHome: hostWorkHome, network: opts.Network, tenant: tenant, reaperProbe: opts.ReaperProbe}, nil
 }
 
 func (b *Backend) Close() error { return b.cli.Close() }
@@ -478,7 +484,8 @@ func (b *Backend) ExecAsync(ctx context.Context, id resource.ResourceID, cmd str
 	// and parentheses (golden-tested).
 	starttime := b.readStarttime(name, innerPid)
 	// reaper: batch-probe pattern (D-06 shape, per-handle for the docker
-	// axis today — the companion supervisor generalizes it in T8).
+	// axis today — the companion supervisor generalizes it in T8). Probe
+	// cadence is limits.reaper_probe_ms (default 2s, operator ruling).
 	h := &Handle{
 		ID:     attach.ID,
 		EnvID:  id,
@@ -572,10 +579,23 @@ func (w *flushWriter) Write(p []byte) (int, error) {
 
 func (w *flushWriter) flush() { _ = w.f.Sync() }
 
-// reapHandle probes a running handle every 500ms until it dies, then fires
-// the death hook. Shared by ExecAsync and the boot reaper resurrection (C-4):
-// one code path, zero semantic drift. captureDone (nullable) bounds the
-// capture goroutine's lifetime.
+// reapHandle probes a running handle at reaperProbe cadence until it dies,
+// then fires the death hook. Shared by ExecAsync and the boot reaper
+// resurrection (C-4): one code path, zero semantic drift. captureDone
+// (nullable) bounds the capture goroutine's lifetime.
+// ReaperProbeDefault is the docker-axis death-watch cadence (operator
+// ruling 2026-12-24): 500ms relaxed to 2s — a probe exec per async process
+// per tick costs ~1-3% core at 500ms, and async death-notice latency is
+// not latency-critical. Configurable via limits.reaper_probe_ms (I6).
+const ReaperProbeDefault = 2 * time.Second
+
+func (b *Backend) probeInterval() time.Duration {
+	if b.reaperProbe > 0 {
+		return b.reaperProbe
+	}
+	return ReaperProbeDefault
+}
+
 func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime string, captureDone <-chan struct{}) {
 	exitFile := fmt.Sprintf("/tmp/.sb-exit-%d", innerPid)
 	go func() {
@@ -584,11 +604,15 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 				<-captureDone // drain: let capture flush before we report death
 			}()
 		}
-		poll := time.NewTicker(500 * time.Millisecond)
+		poll := time.NewTicker(b.probeInterval())
 		defer poll.Stop()
 		probe := fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead; cat %s 2>/dev/null || echo __NOEXIT__",
 			innerPid, shellQuote(exitFile))
+		// grace window for a racing wrapper write, expressed in TIME not
+		// ticks (the probe interval is configurable — tick-count semantics
+		// would scale the window with it)
 		graceTicks := 0
+		graceTicksMax := max(1, int((3*time.Second)/b.probeInterval()))
 		for range poll.C {
 			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			r, err := b.execSimple(pctx, name, probe)
@@ -628,7 +652,7 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 			term := terminalFromExitOut(exitOut)
 			if term == "" {
 				graceTicks++
-				if graceTicks < 6 { // ~3s grace for a racing wrapper write
+				if graceTicks < graceTicksMax { // time-based grace, not tick-count
 					continue
 				}
 				term = "exit_unknown" // dead ≥ grace with no code — honest fact

@@ -71,6 +71,7 @@ func main() {
 		HostWorkHome: cfg.HostWorkHome(),
 		Network:      cfg.Docker.Network,
 		Tenant:       "default",
+		ReaperProbe:  cfg.ResolveReaperProbe(),
 	})
 	if err != nil {
 		// docker-optional daemon (2026-12-17): a containerized daemon with

@@ -93,6 +93,13 @@ type Limits struct {
 	// it (shorter for weak machines, longer to amortize handshakes);
 	// negative rejected at Validate.
 	ControlPersistSeconds int `yaml:"control_persist_seconds,omitempty"`
+	// ReaperProbeMs is the docker-axis death-watch cadence (operator
+	// ruling 2026-12-24: 500ms probes cost ~1-3% core per async process;
+	// the interval was relaxed to 2s — async death notice latency is not
+	// latency-critical). Each running async process spawns one probe exec
+	// per tick; the reaper lives only while the process lives. 0 = default
+	// 2000ms; negative rejected at Validate.
+	ReaperProbeMs int `yaml:"reaper_probe_ms,omitempty"`
 	// SweepIntervalSeconds is the lifecycle-sweep heartbeat (AD-041): the
 	// cadence of the session-TTL / machine-idle / long-run-notify passes.
 	// 0 = default 30s; negative rejected at Validate. Recovery lag for a
@@ -155,6 +162,16 @@ func (c *Config) ResolveMachineIdle() time.Duration {
 	return 1800 * time.Second
 }
 
+// ResolveReaperProbe is the single-hit resolution (I6): user value or the
+// 2s contract default (operator ruling 2026-12-24: 500ms cost ~1-3% core
+// per async process for a latency nobody needs — async death notices wait).
+func (c *Config) ResolveReaperProbe() time.Duration {
+	if c.Limits.ReaperProbeMs > 0 {
+		return time.Duration(c.Limits.ReaperProbeMs) * time.Millisecond
+	}
+	return 2 * time.Second
+}
+
 // Config is the whole sandbox.yaml.
 type Config struct {
 	Storage  Storage           `yaml:"storage"`
@@ -212,6 +229,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.SweepIntervalSeconds < 0 {
 		return fmt.Errorf("limits.sweep_interval_seconds: negative means the next sweep is already due — omit for the 30s default or set a positive cadence")
+	}
+	if c.Limits.ReaperProbeMs < 0 {
+		return fmt.Errorf("limits.reaper_probe_ms: negative means death probes fire before the process exists — omit for the 2s default or set a positive interval")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +
