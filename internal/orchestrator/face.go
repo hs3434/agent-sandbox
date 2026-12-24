@@ -566,10 +566,13 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 
 // AsyncListLive is the default agent-facing view (operator ruling
 // 2026-12-24): RUNNING/OFFLINE rows and shell sessions only — the list
-// answers "what is live", and deaths/offline transitions arrive as
-// notifications (death events → _events piggyback / the events tool), so
-// finished work doesn't need to sit in the list. state=all restores the
-// terminal window.
+// answers "what is running RIGHT NOW" — running processes and live shell
+// sessions only (operator refinement 2026-12-24: OFFLINE rows are excluded
+// too; a frozen row is machine-level truth, not a live process — status's
+// mode/companion_channel owns that axis, and rows_offline events announce
+// the transition). Deaths and offline transitions arrive as notifications
+// (death events → _events piggyback / the events tool), so nothing
+// terminal ever sits in the list. state=all restores the terminal window.
 func (o *Orchestrator) AsyncListLive() []map[string]any {
 	return o.asyncList(false)
 }
@@ -612,7 +615,11 @@ func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 	truncated := 0
 	for i := len(rows) - 1; i >= 0; i-- { // newest first (created_at ASC → walk back)
 		h := rows[i]
-		if h.State != "running" && h.State != "offline" {
+		nonTerminal := h.State == "running" || h.State == "offline"
+		if !includeTerminal && h.State == "offline" {
+			continue // live view: frozen rows are machine truth (status axis), not processes
+		}
+		if !nonTerminal {
 			if !includeTerminal {
 				continue // live-only view: deaths arrive via the event stream
 			}
@@ -641,13 +648,16 @@ func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 		})
 	}
 	out = o.withRunningTruth(out, rows, now)
-	// live-only view: drop terminal rows the truth-pull just resolved (a
-	// docker row that was ledger-running but actually died flips in place;
-	// if it flipped, it now belongs to the event stream, not the list)
+	// live-only view: only RUNNING rows survive the truth-pull (operator
+	// refinement: offline excluded — a frozen row is machine-level truth,
+	// not a running process; status owns that axis). The in-place flip
+	// (docker running→dead via pullDockerTruth) drops the row here too:
+	// a resolved death belongs to the event stream, not the list. Shell
+	// sessions keep health states (busy/healthy/degraded are live).
 	if !includeTerminal {
 		live := out[:0]
 		for _, r := range out {
-			if st, _ := r["state"].(string); st == "running" || st == "offline" || st == "busy" || st == "healthy" || st == "degraded" {
+			if st, _ := r["state"].(string); st == "running" || st == "busy" || st == "healthy" || st == "degraded" {
 				live = append(live, r)
 			}
 		}

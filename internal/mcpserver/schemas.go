@@ -51,7 +51,7 @@ var toolSchemas = map[string]*jsonschema.Schema{
 		"machine",
 	),
 	"async_list": obj(
-		entry("state", str(), `"all" = include the terminal window (newest 50 dead rows + truncated count). Default (omitted): live rows only — running/offline processes and shell sessions; deaths arrive via _events / events.`),
+		entry("state", str(), `"all" = include the terminal window (newest 50 dead rows + truncated count). Default (omitted): running processes and live shell sessions ONLY — deaths and offline transitions arrive via _events / events; machine-level state lives in status.`),
 	),
 	"async_read": obj(
 		entry("handle_id", str(), "id from async_list: 64-hex exec, cp-* companion, bld-* build, or shell:<id> session"),
