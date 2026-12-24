@@ -147,7 +147,25 @@ func TestReapRealProcess(t *testing.T) {
 	s, _ := NewSupervisor(t.TempDir())
 	s.Start()
 	defer s.Stop()
-	pid := forkSleep(t, 1) // dies on its own in ~1s
+	// NEGATIVE arm (spec §15.1 anti-vacuity pair): a LIVE process must
+	// hold ProcRunning across two reaper cycles — a reaper that judged
+	// here would be a false oracle, not a watcher.
+	pid := forkSleep(t, 3)
+	h0, _, err := s.ExecAsync("", "sleep 3", "", pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveDeadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(liveDeadline) {
+		p0, _ := s.Wait(h0)
+		if p0 != nil && p0.State != ProcRunning {
+			t.Fatalf("false verdict on a LIVE process: %s (oracle, not reaper)", p0.State)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	// POSITIVE arm: natural death resolves honestly (no wrapper file →
+	// exit_unknown, never fabricated 0)
+	pid = forkSleep(t, 1) // dies on its own in ~1s
 	h, _, err := s.ExecAsync("", "sleep 1", "", pid)
 	if err != nil {
 		t.Fatal(err)
