@@ -1940,6 +1940,14 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   终态行窗口化为最新 50 条 + 诚实 truncated 尾行（running/offline 行
   **绝不截断**：活断言与冻结真值必须可见；async_read 按 handle_id
   仍可取任何行）
+- 修订（2026-12-24 通知精化轮）: ㊳ **rows_offline 话术**——机器为主语
+  进程为结果："machine X went offline/disconnected — N process(es)
+  entered offline"（六个发点全部改写）；㊴ **一次性通知显示**——默认
+  async_list 视图中非 running 行（终态/offline）**只显示一次**
+  （handles.shown 位，显示即置位）；offline 行**再次上线可再显示**
+  （MarkHandleRunning / reconcileMachineRows 唤醒时 ClearShown 重置；
+  docker running→dead 的拉真值翻转保留为一次性死亡通知）。state=all
+  不受影响（全量窗口）
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
