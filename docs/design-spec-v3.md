@@ -1971,6 +1971,20 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   kill 后行永挂 running）；现在 New() 里 reconcileHandles 之后一次
   接线（spawn 路径的接线成为幂等重写），跨重启链路真机验证：
   存活行跨重启不假杀 → boot 重挂 → kill 后 +1.9s 判 exit_unknown
+- 修订（2026-12-24 全项目设计审计轮——按当前代码非提交史）: ㊷ 补充
+  **假死 oracle 的最后 API 座位拔除**（container.Backend.WaitHandle 删
+  除，契约注释点名 reaper 为进程真值唯一面；三个一直空转通过的测试
+  改为死亡钩子断言+句柄校验）；㊸ **读不醒观察物**——async_read 对
+  offline companion 行不再走 FileTail（其 wakeForWork 会解 park 被
+  观察的机器，违反 AD-041 "status 永不唤醒" 同源纪律；frozen-truth
+  轴，state 字段即答案）；孤儿面清除：HandleState 全链（face/adapter/
+  实现/测试替身，零工具调用）与 ShellList 全链（status 的 shells 键
+  走 shellsKey()，此方法是幽灵）删除；ProtoVersion 镜像（protocol↔
+  companion 有意重复）加漂移钉测试（单侧 bump 即 CI 失败并指向两个
+  文件——否则握手 mismatch 在边远机器砖死重部署）；文档漂移：spec
+  工具表 17/5→21/7、幽灵 shell_list 行注记 D-34 吸收、修订链头部
+  停在 v3.35 而节内裁定已到 ㊷（头部现指向裁定链）、events schema
+  "0 = from start" 改 TAIL 语义（2026-12-21 修复后行为）
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
