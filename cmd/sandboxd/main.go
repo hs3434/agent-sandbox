@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/hs3434/agent-sandbox/internal/config"
 	"github.com/hs3434/agent-sandbox/internal/deploy"
@@ -249,7 +250,8 @@ func main() {
 		envID := orch.IDFor(name)
 		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
 			orch.AuditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine %s left the declaration (hot-reload) — %d process(es) entered offline (truth frozen)", name, n))
+				fmt.Sprintf("machine %s left the declaration (hot-reload) — %d process(es) entered offline (truth frozen): %s",
+					name, n, idList(orch, envID)))
 		}
 	}
 	// wakeHook (ruling 2, 2026-12-23): a work-op wake means RECONCILE —
@@ -271,7 +273,8 @@ func main() {
 		envID := orch.IDFor(machine)
 		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
 			orch.AuditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine %s went offline (%s) — %d process(es) entered offline", machine, why, n))
+				fmt.Sprintf("machine %s went offline (%s) — %d process(es) entered offline: %s",
+					machine, why, n, idList(orch, envID)))
 		}
 	}
 	channelUp = func(machine, why string) {
@@ -336,4 +339,23 @@ func (nilDockerBackend) Create(_ context.Context, _ string, _ resource.ExecEnvSp
 
 func (nilDockerBackend) Remove(_ context.Context, _ resource.ResourceID, _ bool) error {
 	return fmt.Errorf("docker axis unavailable (daemon started without docker.sock)")
+}
+
+// idList renders the machine's offline/running handle ids for rows_offline
+// audits (operator ruling: name the processes). Best-effort.
+func idList(orch *orchestrator.Orchestrator, envID resource.ResourceID) string {
+	rows, err := orch.Store().ListHandles(envID)
+	if err != nil {
+		return "(none)"
+	}
+	var ids []string
+	for _, h := range rows {
+		if h.State == "running" || h.State == "offline" {
+			ids = append(ids, h.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return "(none)"
+	}
+	return strings.Join(ids, ", ")
 }

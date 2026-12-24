@@ -460,7 +460,8 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 			}
 			gate.RUnlock()
 			o.auditEvent(o.idFor(machine), "process_event", "rows_offline",
-				fmt.Sprintf("machine %s went offline (companion unreachable after re-deploy) — the following processes entered offline: %d", machine, len(rows)))
+				fmt.Sprintf("machine %s went offline (companion unreachable after re-deploy) — %d process(es) entered offline: %s",
+					machine, len(rows), handleList(rows)))
 			return
 		}
 	}
@@ -553,7 +554,8 @@ func (o *Orchestrator) MachineDisconnect(machine string) (map[string]any, error)
 	envID := o.idFor(machine)
 	if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
 		o.auditEvent(envID, "process_event", "rows_offline",
-			fmt.Sprintf("machine %s disconnected — %d process(es) entered offline (truth frozen until the next wake)", machine, n))
+			fmt.Sprintf("machine %s disconnected — %d process(es) entered offline (truth frozen until the next wake): %s",
+				machine, n, handleList(mustRows(o.store, envID))))
 	}
 	if err := o.machineConn.Disconnect(machine); err != nil {
 		return nil, err
@@ -622,7 +624,8 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 			envID := o.idFor(name)
 			if n2, err := o.store.MarkMachineOffline(envID); err == nil && n2 > 0 {
 				o.auditEvent(envID, "process_event", "rows_offline",
-					fmt.Sprintf("machine %s idle-disconnected — %d process(es) entered offline (truth frozen until the next wake)", name, n2))
+					fmt.Sprintf("machine %s idle-disconnected — %d process(es) entered offline (truth frozen until the next wake): %s",
+						name, n2, handleList(mustRows(o.store, envID))))
 			}
 			if err := o.machineConn.Disconnect(name); err != nil {
 				// disconnect raced/failed: rows come OUT of offline via a
@@ -735,7 +738,8 @@ func (o *Orchestrator) backgroundReconcilePass() {
 		envID := o.idFor(machine)
 		if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
 			o.auditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine %s went offline (events bridge down) — %d process(es) entered offline (truth frozen until recovery)", machine, n))
+				fmt.Sprintf("machine %s went offline (events bridge down) — %d process(es) entered offline (truth frozen until recovery): %s",
+					machine, n, handleList(mustRows(o.store, envID))))
 		}
 	}
 }
@@ -1213,3 +1217,28 @@ func lastSeg(id string) string {
 // Compile-time check: the orchestrator consumes the backend contract subset.
 var _ lifecycleOps = (lifecycleOps)(nil)
 var _ = backend.ErrUnsupported{} // keep contract import honest for m3a wiring
+
+// handleList renders the process ids that entered offline for the
+// rows_offline audit (operator ruling: the notice must name them).
+func handleList(rows []store.Handle) string {
+	ids := make([]string, 0, len(rows))
+	for _, h := range rows {
+		if h.State == store.HandleRunning || h.State == store.HandleOffline {
+			ids = append(ids, h.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return "(none)"
+	}
+	return strings.Join(ids, ", ")
+}
+
+// mustRows is the post-flip id fetcher for sites without rows in scope.
+// Best-effort: an empty list degrades the audit to counts only.
+func mustRows(st *store.Store, envID resource.ResourceID) []store.Handle {
+	rows, err := st.ListHandles(envID)
+	if err != nil {
+		return nil
+	}
+	return rows
+}

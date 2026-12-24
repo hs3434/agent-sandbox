@@ -222,7 +222,9 @@ func (s *Store) PutHandle(h Handle) error {
 	_, err := s.db.Exec(
 		`INSERT INTO handles (id, env_id, pgid, cmd, state, exit_reason, backend, created_at)
 		 VALUES (?,?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET state=excluded.state, exit_reason=excluded.exit_reason`,
+		 ON CONFLICT(id) DO UPDATE SET
+		   state=excluded.state, exit_reason=excluded.exit_reason,
+		   shown = CASE WHEN handles.state <> excluded.state THEN 0 ELSE handles.shown END`,
 		h.ID, string(h.EnvID), h.PGID, h.Cmd, h.State, h.ExitReason, h.ExeEnv,
 		nowOr(h.CreatedAt))
 	return err
@@ -246,8 +248,11 @@ func (s *Store) GetHandle(id string) (*Handle, error) {
 // terminal state ("exited(N)" | "signaled(N)" | "exit_unknown") — never a
 // fabricated 0. Explicit only (spec §4.2).
 func (s *Store) MarkHandleDead(id, reason string) error {
+	// shown = 0: every state CHANGE re-arms the once-notice (operator
+	// ruling 2026-12-24: "状态变化时清零" — the next dead/offline/running
+	// state earns its own single display)
 	res, err := s.db.Exec(
-		`UPDATE handles SET state = 'dead', exit_reason = ? WHERE id = ?`, reason, id)
+		`UPDATE handles SET state = 'dead', exit_reason = ?, shown = 0 WHERE id = ?`, reason, id)
 	if err != nil {
 		return err
 	}
@@ -263,7 +268,7 @@ func (s *Store) MarkHandleDead(id, reason string) error {
 // BEFORE the connection drops. A row already terminal stays terminal.
 func (s *Store) MarkMachineOffline(envID resource.ResourceID) (int64, error) {
 	res, err := s.db.Exec(
-		`UPDATE handles SET state = 'offline'
+		`UPDATE handles SET state = 'offline', shown = 0
 		 WHERE env_id = ? AND state = ?`, string(envID), HandleRunning)
 	if err != nil {
 		return 0, err
@@ -282,7 +287,7 @@ func (s *Store) MarkMachineOffline(envID resource.ResourceID) (int64, error) {
 // unavailable" is the honest assertion, never a liveness bet).
 func (s *Store) MarkHandleOffline(id string) error {
 	res, err := s.db.Exec(
-		`UPDATE handles SET state = 'offline' WHERE id = ? AND state IN (?, ?)`,
+		`UPDATE handles SET state = 'offline', shown = 0 WHERE id = ? AND state IN (?, ?)`,
 		id, HandleRunning, HandleOffline)
 	if err != nil {
 		return err
@@ -296,7 +301,7 @@ func (s *Store) MarkHandleOffline(id string) error {
 // MarkHandleRunning restores one row from offline to running (the reconcile
 // found the process alive: daemon truth or a successful PGID probe).
 func (s *Store) MarkHandleRunning(id string) error {
-	// shown = 0 with the flip: a re-run row earns a fresh once-display
+	// shown = 0: state change re-arms the once-notice
 	res, err := s.db.Exec(
 		`UPDATE handles SET state = ?, shown = 0 WHERE id = ? AND state = ?`,
 		HandleRunning, id, HandleOffline)
