@@ -618,9 +618,17 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 			r, err := b.execSimple(pctx, name, probe)
 			cancel()
 			if err != nil {
-				if isNotFound(err) {
-					// container itself is gone: the process cannot be alive
-					// and the wrapper file died with it — honest unknown (D-21)
+				// body-level death facts (2026-12-24 live find: docker kill
+				// leaves the container EXITED, not removed — exec create
+				// then fails with "is not running", which is NOT a
+				// "No such" 404; the old isNotFound-only check spun the
+				// reaper forever and pinned the row running):
+				//   - "No such container"   → body removed (rm -f / --rm)
+				//   - "is not running"      → body exited in place
+				// Both mean the payload cannot be alive: honest unknown
+				// (D-21) — the wrapper file died with the container, so
+				// the real exit code is unreachable.
+				if isNotFound(err) || strings.Contains(err.Error(), "is not running") {
 					if fn := b.handleDeadHook(); fn != nil {
 						fn(h.ID, "exit_unknown")
 					}
