@@ -1922,7 +1922,15 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   状态归 companion（TCP 事件桥推送），周期 pass 只守通道诚实：桥
   down 的机器其 RUNNING 行翻 offline 冻结，恢复由对账落真值；㉞
   **全称裁定词表**——daemon 报 running → running，其余一切 → dead
-  （真实退出码保留），不认识的字符串不是活着的证据；
+  （真实退出码保留），不认识的字符串不是活着的证据
+- 修订（2026-12-24 进程模型精化）: ㉟ **旧代自杀子进程，新代按继承
+  pid 不杀**——按旧代记录的 pgid 杀有错杀风险（Windows Job 随崩溃
+  daemon 关闭后 pid 号可被无辜进程复用；unix 回绕同理）：旧代在两个
+  优雅退出点（shutdown RPC = deploy swap tier1 路径、信号退出）先
+  KillAllRunning（按**自己的内核身份**杀：Windows 仅 Job 注册表
+  terminate、无裸 pid 兜底；unix 杀进程组）再退场；新代 boot 清扫
+  连 best-effort kill 也删除——**只判决**（exit_unknown），终结交给
+  死代的保证（Job close / 优雅杀光）或操作者；
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
