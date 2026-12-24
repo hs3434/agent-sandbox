@@ -242,6 +242,16 @@ func main() {
 	// re-declare re-adds)
 	sup.hotAdd = orch.HotAdd
 	sup.hotRemove = func(name string) { orch.HotAdd(name, nil) }
+	// hot-remove ledger freeze (ruling 3 semantics): a machine leaving the
+	// declaration loses its truth path — its RUNNING rows flip offline
+	// (frozen until a re-declare wakes + reconciles)
+	sup.freeze = func(name string) {
+		envID := orch.IDFor(name)
+		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
+			orch.AuditEvent(envID, "process_event", "rows_offline",
+				fmt.Sprintf("machine=%s rows=%d (declaration removed by hot-reload; truth frozen)", name, n))
+		}
+	}
 	// wakeHook (ruling 2, 2026-12-23): a work-op wake means RECONCILE —
 	// there is no online flip (that asserted running with no evidence).
 	// Own goroutine: the hook fires inside a work op holding the machine's

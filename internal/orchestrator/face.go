@@ -587,8 +587,24 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 	if err != nil {
 		return out // ledger unavailable: session rows still answer
 	}
+	// terminal-window cap (2026-12-24 payload-tax fix): the ledger has no
+	// delete path by design (audit/forensics live here), so async_list
+	// windows TERMINAL rows — the newest AsyncListTerminalCap kept, older
+	// ones counted in `terminal_truncated`. Non-terminal rows (running /
+	// offline) are NEVER truncated: they are live assertions or frozen
+	// truth, both must be visible.
 	now := time.Now()
-	for _, h := range rows {
+	terminalKept := 0
+	truncated := 0
+	for i := len(rows) - 1; i >= 0; i-- { // newest first (created_at ASC → walk back)
+		h := rows[i]
+		if h.State != "running" && h.State != "offline" {
+			terminalKept++
+			if terminalKept > AsyncListTerminalCap {
+				truncated++
+				continue
+			}
+		}
 		row := map[string]any{
 			"handle_id": h.ID, "env": lastSeg(string(h.EnvID)),
 			"cmd": tailStr(h.Cmd, 60), "state": h.State,
@@ -599,18 +615,52 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 			// shell pseudo-rows keep output in the session buffer instead
 			"capture": !strings.HasPrefix(h.ID, "shell"),
 		}
+		out = append(out, row)
+	}
+	if truncated > 0 {
+		out = append(out, map[string]any{
+			"state": "truncated", "terminal_truncated": truncated,
+			"note": fmt.Sprintf("%d terminal rows older than the newest %d are withheld (query async_read by handle_id; the ledger retains them)", truncated, AsyncListTerminalCap),
+		})
+	}
+	return o.withRunningTruth(out, rows, now)
+}
+
+// AsyncListTerminalCap is how many newest TERMINAL rows async_list serves
+// (2026-12-24 payload-tax fix). Non-terminal rows bypass the cap.
+const AsyncListTerminalCap = 50
+
+// withRunningTruth applies the liveness pulls that used to live inline in
+// AsyncList's row loop: docker running rows re-probed (2s TTL cache), build
+// rows marked stale-unknown.
+func (o *Orchestrator) withRunningTruth(out []map[string]any, rows []store.Handle, now time.Time) []map[string]any {
+	for i := len(rows) - 1; i >= 0; i-- {
+		h := rows[i]
+		if h.State != "running" {
+			continue
+		}
+		// find the emitted row (we just built it above; id match is exact)
+		var row map[string]any
+		for _, r := range out {
+			if r["handle_id"] == h.ID {
+				row = r
+				break
+			}
+		}
+		if row == nil {
+			continue // truncated terminal row or absent: nothing to refresh
+		}
 		// docker running rows: pull truth before asserting liveness
-		if h.State == "running" && h.ExeEnv == "docker" {
+		if h.ExeEnv == "docker" {
 			if o.pullDockerTruth(&h, now) {
 				row["state"] = h.State
 				row["exit_reason"] = h.ExitReason
 			}
 		}
 		// build rows resurrect-unknown: stale marker (C-4 build exception)
-		if h.State == "running" && strings.HasPrefix(h.ID, "bld-") {
+		if strings.HasPrefix(h.ID, "bld-") {
 			row["stale"] = true
 		}
-		out = append(out, row)
 	}
 	return out
 }

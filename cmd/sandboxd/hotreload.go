@@ -62,6 +62,7 @@ type machineSupervisor struct {
 	seed      func(name string)         // orchestrator idle-clock seed (wired after New; nil-safe)
 	hotAdd    func(name string, be any) // orchestrator routing-view registration (hot machines)
 	hotRemove func(name string)         // orchestrator routing-view mask (removed machines)
+	freeze    func(name string)         // orchestrator ledger freeze: the machine left the declaration — its rows are truth-unknowable (offline)
 }
 
 // view returns the backends map under lock (callers must NOT retain the map
@@ -99,6 +100,9 @@ func (m *machineSupervisor) reloadPass(cfgPath string) error {
 		delete(m.backends, name)
 		if m.hotRemove != nil {
 			m.hotRemove(name) // mask the name in the orchestrator's routing view
+		}
+		if m.freeze != nil {
+			m.freeze(name) // ruling 3 semantics: no declaration = no truth path = rows offline
 		}
 		removed++
 		log.Printf("hot-reload: machine %q disconnected (declaration removed; remote companion left in place, re-declare re-deploys)", name)
