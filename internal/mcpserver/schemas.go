@@ -96,7 +96,7 @@ var toolSchemas = map[string]*jsonschema.Schema{
 	),
 	"status": obj(),
 	"events": obj(
-		entry("after_seq", intS(), "cursor from the previous call; 0 = from start"),
+		entry("after_seq", intS(), "cursor from the previous call; omitted/0 = TAIL (the newest window, not the genesis log)"),
 	),
 	"resource_inspect": obj(
 		entry("id", str(), "resource id"),

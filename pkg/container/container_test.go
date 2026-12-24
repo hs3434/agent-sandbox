@@ -112,6 +112,13 @@ func TestAsyncExecHandleLedger(t *testing.T) {
 	meta, _ := b.Create(ctx, "t-async-1", spec("t-async-1"))
 	defer b.Remove(ctx, meta.ID, true)
 
+	// death hook: the ONLY truth surface for async rows (the reaper's
+	// verdicts; there is deliberately no pull-probe — the launch exec is a
+	// false oracle that always reads finished, so the old WaitHandle-based
+	// poll passed vacuously from round one)
+	dead := make(chan string, 1)
+	b.SetHandleDeadHook(func(id, term string) { dead <- term })
+
 	h, err := b.ExecAsync(ctx, meta.ID, "sleep 60")
 	if err != nil {
 		t.Fatalf("exec_async: %v", err)
@@ -123,20 +130,14 @@ func TestAsyncExecHandleLedger(t *testing.T) {
 	if err := b.Kill(ctx, meta.ID, h.PGID); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
-	// kernel reaping: Wait marks the handle dead promptly
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		h2, err := b.WaitHandle(ctx, h.ID)
-		if err != nil {
-			t.Fatalf("wait_handle: %v", err)
+	// the reaper must deliver a verdict within 5s of the kill
+	select {
+	case term := <-dead:
+		if term == "" {
+			t.Fatal("empty terminal verdict")
 		}
-		if h2.State == HandleDead {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("handle not reaped within 5s of kill")
-		}
-		time.Sleep(50 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("death hook never fired within 5s of kill")
 	}
 }
 
@@ -342,20 +343,17 @@ func TestAsyncCaptureOutput(t *testing.T) {
 	if !found {
 		t.Fatalf("capture file %s never received marker", path)
 	}
-	// death stops capture: kill, wait dead, file stops growing (Risk 1)
+	// death stops capture: kill, wait for the reaper's verdict, file stops
+	// growing (Risk 1)
+	stop := make(chan string, 1)
+	b.SetHandleDeadHook(func(id, term string) { stop <- term })
 	if err := b.Kill(ctx, meta.ID, h.PGID); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
-	deadline = time.Now().Add(8 * time.Second)
-	for {
-		h2, _ := b.WaitHandle(ctx, h.ID)
-		if h2.State == HandleDead {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("handle not reaped after kill")
-		}
-		time.Sleep(50 * time.Millisecond)
+	select {
+	case <-stop:
+	case <-time.After(8 * time.Second):
+		t.Fatal("handle not reaped after kill (no death verdict)")
 	}
 }
 
@@ -476,17 +474,23 @@ func TestImageModeExecCwdPinned(t *testing.T) {
 	if got := strings.TrimSpace(res.Stdout); got != "/app" {
 		t.Fatalf("PID1 cwd = %q, want /app (image WORKDIR must stay intact)", got)
 	}
-	// async exec: same pinned base (visible via the file it writes)
+	// async exec: same pinned base (visible via the file it writes). The
+	// death-hook id is asserted too: the verdict must be THIS handle's.
 	ah, err := b.ExecAsync(ctx, meta.ID, "pwd > /workspace/async-cwd.txt")
 	if err != nil {
 		t.Fatalf("exec_async: %v", err)
 	}
-	wait := time.Now().Add(5 * time.Second)
-	for time.Now().Before(wait) {
-		if h2, _ := b.WaitHandle(ctx, ah.ID); h2 != nil && h2.State == HandleDead {
-			break
+	// the command is a one-shot (pwd > file): wait for the reaper's death
+	// verdict instead of polling the launch exec (false oracle)
+	vc := make(chan string, 1)
+	b.SetHandleDeadHook(func(id, term string) { vc <- ah.ID + "|" + term })
+	select {
+	case v := <-vc:
+		if !strings.HasPrefix(v, ah.ID+"|") {
+			t.Fatalf("verdict for wrong handle: %s", v)
 		}
-		time.Sleep(50 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("async exec not reaped within 5s")
 	}
 	got, err := b.ReadFile(ctx, meta.ID, "async-cwd.txt")
 	if err != nil {

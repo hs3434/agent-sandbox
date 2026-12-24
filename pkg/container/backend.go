@@ -2,7 +2,11 @@
 // (design-spec-v3 §10, AD-027 container family).
 //
 // Contract surface: Backend struct with Create/Remove/Exec/ExecAsync/Kill/
-// WaitHandle/ReadFile/WriteFile/Build/Capabilities. Same-name recreate
+// ReapHandleByID/ReadFile/WriteFile/Build/Capabilities — process truth is
+// the death-watch reaper's alone (SetHandleDeadHook carries its verdicts);
+// there is deliberately NO pull-probe for async rows (the launch exec
+// instance finishes at spawn and is a false oracle — see ReapHandleByID).
+// Same-name recreate
 // (self-healing) is orchestration-layer logic; this package provides the
 // primitives. workdir invariant lives here: work_home/<name> is the only
 // bind-mount, giving the daemon a stable host path (spec §7.0).
@@ -863,22 +867,6 @@ func (b *Backend) Kill(ctx context.Context, id resource.ResourceID, pid int) err
 	_, err := b.Exec(ctx, id, fmt.Sprintf("kill -TERM -%[1]d 2>/dev/null; kill -TERM %[1]d 2>/dev/null; sleep 0.3; kill -KILL -%[1]d 2>/dev/null; kill -KILL %[1]d 2>/dev/null; true", pid),
 		ExecOptions{Timeout: 5 * time.Second})
 	return err
-}
-
-// WaitHandle returns the handle's current state (polling read; the push path
-// is the death hook above).
-func (b *Backend) WaitHandle(ctx context.Context, handleID string) (*Handle, error) {
-	insp, err := b.cli.ContainerExecInspect(ctx, handleID)
-	if err != nil {
-		if isNotFound(err) {
-			return &Handle{ID: handleID, State: HandleDead, ExitCode: -1}, nil
-		}
-		return nil, err
-	}
-	if insp.Running {
-		return &Handle{ID: handleID, State: HandleRunning}, nil
-	}
-	return &Handle{ID: handleID, State: HandleDead, ExitCode: insp.ExitCode}, nil
 }
 
 // ErrBinary is returned when file_read hits a binary file (D-08): honest

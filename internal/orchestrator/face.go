@@ -773,7 +773,11 @@ func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
 	// companion rows: capture tail via the file.tail RPC (task 472d263d,
 	// D-39 — replaces the P1 honest refusal). Failures degrade honestly,
 	// never block: the state fields above are already the truth.
-	if h.ExeEnv == "companion" {
+	// OFFLINE rows skip the tail entirely: the machine is frozen-truth
+	// (parked/disconnected), and FileTail's wakeForWork would unpark it —
+	// a READ must never wake the body it observes (AD-041: status never
+	// wakes; async_read obeys the same discipline).
+	if h.ExeEnv == "companion" && h.State != "offline" {
 		mc := o.backendFor(lastSeg(string(h.EnvID)))
 		if mc != nil {
 			if ft, isFT := mc.(interface {
@@ -924,55 +928,6 @@ func tailStr(s string, n int) string {
 		return s
 	}
 	return s[len(s)-n:]
-}
-
-// HandleState resolves one handle (process_wait surface). Ledger-only is a
-// lie while a companion lives: its reaper may have reaped the death after
-// our last event pull, so running rows are pulled from daemon truth FIRST
-// (D-21: the ledger must not assert a live process's death — nor a dead
-// process's life).
-func (o *Orchestrator) HandleState(handleID string) (map[string]any, error) {
-	h, err := o.store.GetHandle(handleID)
-	if err != nil {
-		return nil, fmt.Errorf("handle %q: %w", handleID, err)
-	}
-	if h.State == "running" && h.ExeEnv == "companion" {
-		mc := o.backendFor(lastSeg(string(h.EnvID)))
-		if mc != nil {
-			if wh, ok := mc.(interface {
-				WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
-			}); ok {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				got, err := wh.WaitHandle(ctx, h.ID)
-				cancel()
-				if err != nil {
-					// first pull after an idle gap often wakes a dropped
-					// bridge (transport err → drop): ONE retry on the fresh
-					// dial before trusting the ledger's stale row
-					ctx2, cancel2 := context.WithTimeout(context.Background(), 15*time.Second)
-					got, err = wh.WaitHandle(ctx2, h.ID)
-					cancel2()
-				}
-				if err == nil && got != nil {
-					if got.State == container.HandleRunning {
-						h.State = "running"
-					} else {
-						h.State = "dead"
-						h.ExitReason = fmt.Sprintf("exited(%d)", got.ExitCode)
-					}
-					_ = o.store.PutHandle(*h) // pull-truth lands in the ledger too
-				}
-				// persistent pull error: ledger stands (honest last-known, D-21)
-			}
-		}
-	}
-	out := map[string]any{
-		"handle_id":   h.ID,
-		"state":       h.State,
-		"exit_reason": h.ExitReason,
-		"cmd":         h.Cmd,
-	}
-	return out, nil
 }
 
 // MachineMode is the T2 enum: thin = ssh passthrough (managed by operator),
@@ -1400,27 +1355,6 @@ func (o *Orchestrator) ShellRemove(shellID string) bool {
 	}
 	rec.s.Close()
 	return true
-}
-
-// ShellList reports the live sessions (registry truth).
-func (o *Orchestrator) ShellList() []SessionInfo {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	out := make([]SessionInfo, 0, len(o.sessions))
-	for id, rec := range o.sessions {
-		state := rec.s.Health()
-		if rec.s.Busy() {
-			state = "busy"
-		}
-		out = append(out, SessionInfo{
-			ID: id, Env: rec.s.Env, Dialect: rec.s.Dialect.Name(),
-			Purpose: rec.purpose, State: state,
-			Created:     rec.created.UTC().Format(time.RFC3339),
-			IdleSeconds: int(time.Since(rec.lastUsed).Seconds()),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
 }
 
 // ---- idle lifecycle sweeps (AD-041) ----

@@ -576,10 +576,6 @@ func (m *remoteMachine) TargetInfo() (string, string) {
 // (face.go interface) — the single seam between the two internal layers.
 type orchestratorFaceAdapter struct{ o *orchestrator.Orchestrator }
 
-func (a orchestratorFaceAdapter) HandleState(handleID string) (map[string]any, error) {
-	return a.o.HandleState(handleID)
-}
-
 func (a orchestratorFaceAdapter) Create(ctx context.Context, opts mcpserver.CreateOpts) (*mcpserver.ResourceMeta, error) {
 	m, err := a.o.Create(ctx, orchestrator.CreateOpts(opts))
 	if err != nil {
@@ -638,15 +634,6 @@ func (a orchestratorFaceAdapter) MachineConnect(ctx context.Context, machine str
 
 func (a orchestratorFaceAdapter) MachineDisconnect(machine string) (map[string]any, error) {
 	return a.o.MachineDisconnect(machine)
-}
-
-func (a orchestratorFaceAdapter) ShellList() []mcpserver.ShellInfo {
-	rows := a.o.ShellList()
-	out := make([]mcpserver.ShellInfo, 0, len(rows))
-	for i := range rows {
-		out = append(out, *sessionToFace(&rows[i]))
-	}
-	return out
 }
 
 func sessionToFace(s *orchestrator.SessionInfo) *mcpserver.ShellInfo {

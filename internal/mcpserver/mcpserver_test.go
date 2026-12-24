@@ -202,9 +202,6 @@ func (r *recordingOrch) FileSearch(ctx context.Context, p shell.SearchParams, ma
 	return &shell.SearchResult{}, nil
 }
 func (r *recordingOrch) PathDurable(machine, path string) bool { return true }
-func (r *recordingOrch) HandleState(handleID string) (map[string]any, error) {
-	return map[string]any{}, nil
-}
 func (r *recordingOrch) Status(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"default": "default-env"}, nil
 }
