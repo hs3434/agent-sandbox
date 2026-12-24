@@ -126,11 +126,26 @@ func TestAsyncExecHandleLedger(t *testing.T) {
 	if h.State != HandleRunning {
 		t.Fatalf("state = %s", h.State)
 	}
-	// kill via process group (userland-equivalent path the platform uses internally)
+
+	// NEGATIVE arm (anti-vacuity, same surface): while the payload is
+	// ALIVE, the truth surface must stay silent. A probe that answers
+	// "dead" here is a false oracle — this arm would have caught the
+	// launch-exec WaitHandle bug the day it was written. The window spans
+	// two probe ticks (the knob defaults to 2s), so a real death-watch
+	// had every chance to be wrong if it were going to be.
+	select {
+	case term := <-dead:
+		t.Fatalf("false death verdict on a LIVE process: %q (oracle, not reaper)", term)
+	case <-time.After(2*b.probeInterval() + time.Second):
+		// honest silence for a live process: the reaper is measuring
+	}
+
+	// POSITIVE arm: kill via process group (userland-equivalent path the
+	// platform uses internally); the reaper must deliver a verdict within
+	// 5s of the kill.
 	if err := b.Kill(ctx, meta.ID, h.PGID); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
-	// the reaper must deliver a verdict within 5s of the kill
 	select {
 	case term := <-dead:
 		if term == "" {
