@@ -249,7 +249,7 @@ func main() {
 		envID := orch.IDFor(name)
 		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
 			orch.AuditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine=%s rows=%d (declaration removed by hot-reload; truth frozen)", name, n))
+				fmt.Sprintf("machine %s left the declaration (hot-reload) — %d process(es) entered offline (truth frozen)", name, n))
 		}
 	}
 	// wakeHook (ruling 2, 2026-12-23): a work-op wake means RECONCILE —
@@ -271,7 +271,7 @@ func main() {
 		envID := orch.IDFor(machine)
 		if n, err := orch.Store().MarkMachineOffline(envID); err == nil && n > 0 {
 			orch.AuditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine=%s rows=%d (%s)", machine, n, why))
+				fmt.Sprintf("machine %s went offline (%s) — %d process(es) entered offline", machine, why, n))
 		}
 	}
 	channelUp = func(machine, why string) {

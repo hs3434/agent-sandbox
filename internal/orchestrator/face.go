@@ -613,20 +613,36 @@ func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 	now := time.Now()
 	terminalKept := 0
 	truncated := 0
+	// notification-once (operator ruling 2026-12-24): non-running rows
+	// surface ONCE in the live view — shown=false → emit + mark shown;
+	// re-online (MarkHandleRunning / ClearShown on wake) re-arms them
+	var toMark []string
 	for i := len(rows) - 1; i >= 0; i-- { // newest first (created_at ASC → walk back)
 		h := rows[i]
 		nonTerminal := h.State == "running" || h.State == "offline"
 		if !includeTerminal && h.State == "offline" {
-			continue // live view: frozen rows are machine truth (status axis), not processes
+			// live view: frozen rows surface exactly ONCE (the transition
+			// notice), then suppress until the machine wakes again
+			if !h.Shown {
+				toMark = append(toMark, h.ID)
+			} else {
+				continue
+			}
 		}
 		if !nonTerminal {
 			if !includeTerminal {
-				continue // live-only view: deaths arrive via the event stream
-			}
-			terminalKept++
-			if terminalKept > AsyncListTerminalCap {
-				truncated++
-				continue
+				// live view: terminal rows surface exactly ONCE as the
+				// death notice, then the event stream takes over
+				if h.Shown {
+					continue
+				}
+				toMark = append(toMark, h.ID)
+			} else {
+				terminalKept++
+				if terminalKept > AsyncListTerminalCap {
+					truncated++
+					continue
+				}
 			}
 		}
 		row := map[string]any{
@@ -648,22 +664,37 @@ func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 		})
 	}
 	out = o.withRunningTruth(out, rows, now)
-	// live-only view: only RUNNING rows survive the truth-pull (operator
-	// refinement: offline excluded — a frozen row is machine-level truth,
-	// not a running process; status owns that axis). The in-place flip
-	// (docker running→dead via pullDockerTruth) drops the row here too:
-	// a resolved death belongs to the event stream, not the list. Shell
+	// Mark the surfaced non-running rows BEFORE filtering: they got their
+	// one display; the next call suppresses them (until re-run clears the
+	// flag). Best-effort persistence — worst case a row surfaces twice.
+	o.store.MarkHandlesShown(toMark)
+	// live-only view: RUNNING rows + the just-surfaced once-notices survive
+	// (operator refinement: offline rows excluded — a frozen row is
+	// machine-level truth, not a running process; status owns that axis).
+	// The in-place flip (docker running→dead via pullDockerTruth) keeps its
+	// row HERE deliberately: it IS the one-time death notice. Shell
 	// sessions keep health states (busy/healthy/degraded are live).
 	if !includeTerminal {
 		live := out[:0]
 		for _, r := range out {
-			if st, _ := r["state"].(string); st == "running" || st == "busy" || st == "healthy" || st == "degraded" {
+			id, _ := r["handle_id"].(string)
+			if st, _ := r["state"].(string); st == "running" || st == "busy" || st == "healthy" || st == "degraded" || noticedSet(toMark, id) {
 				live = append(live, r)
 			}
 		}
 		out = live
 	}
 	return out
+}
+
+// noticedSet is a tiny membership helper for the once-notice filter.
+func noticedSet(ids []string, id string) bool {
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
 }
 
 // AsyncListTerminalCap is how many newest TERMINAL rows async_list serves

@@ -10,6 +10,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite" // pure-Go driver, no CGO
 
@@ -52,6 +53,7 @@ type Handle struct {
 	ExitReason string
 	ExeEnv     string // backend that owns the process
 	CreatedAt  string // RFC3339; ledger is control-plane data, clock is platform's
+	Shown      bool   // non-running rows: surfaced once in the live async_list view (cleared on re-run)
 }
 
 // Store wraps the SQLite database for registry + ledger persistence.
@@ -108,7 +110,20 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	// notification-once column (operator ruling 2026-12-24): non-running
+	// rows get ONE display in the default async_list view, then suppress
+	// until the row returns to running (re-online clears it). Default 0 =
+	// unseen, so pre-existing rows surface once too.
+	if _, err := s.db.Exec(`ALTER TABLE handles ADD COLUMN shown INTEGER NOT NULL DEFAULT 0`); err != nil && !isDupColumn(err) {
+		return fmt.Errorf("migrate handles.shown: %w", err)
+	}
 	return nil
+}
+
+// isDupColumn matches SQLite's "duplicate column name" error (the idempotent
+// re-migrate case).
+func isDupColumn(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "duplicate column name")
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -281,8 +296,9 @@ func (s *Store) MarkHandleOffline(id string) error {
 // MarkHandleRunning restores one row from offline to running (the reconcile
 // found the process alive: daemon truth or a successful PGID probe).
 func (s *Store) MarkHandleRunning(id string) error {
+	// shown = 0 with the flip: a re-run row earns a fresh once-display
 	res, err := s.db.Exec(
-		`UPDATE handles SET state = ? WHERE id = ? AND state = ?`,
+		`UPDATE handles SET state = ?, shown = 0 WHERE id = ? AND state = ?`,
 		HandleRunning, id, HandleOffline)
 	if err != nil {
 		return err

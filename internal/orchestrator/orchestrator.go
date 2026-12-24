@@ -381,6 +381,11 @@ func (o *Orchestrator) MachineConnect(ctx context.Context, machine string) (map[
 // rows flip back offline (honest freeze, next wake retries). Never a
 // fabricated exited(0).
 func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string, redeploy func()) {
+	// wake = the machine can run processes again: re-arm the once-notice
+	// flag so rows that surfaced their offline notice once may surface
+	// again when the reconcile brings them back to running (operator
+	// ruling: "offline 状态再次上线可以再显示")
+	o.store.ClearShown(o.idFor(machine))
 	gate := o.machineGate(machine)
 	pull := func() ([]store.Handle, map[string]container.Handle, bool) {
 		gate.RLock()
@@ -455,7 +460,7 @@ func (o *Orchestrator) reconcileMachineRows(ctx context.Context, machine string,
 			}
 			gate.RUnlock()
 			o.auditEvent(o.idFor(machine), "process_event", "rows_offline",
-				fmt.Sprintf("machine=%s (daemon unreachable after re-deploy; truth frozen, next wake retries)", machine))
+				fmt.Sprintf("machine %s went offline (companion unreachable after re-deploy) — the following processes entered offline: %d", machine, len(rows)))
 			return
 		}
 	}
@@ -548,7 +553,7 @@ func (o *Orchestrator) MachineDisconnect(machine string) (map[string]any, error)
 	envID := o.idFor(machine)
 	if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
 		o.auditEvent(envID, "process_event", "rows_offline",
-			fmt.Sprintf("machine=%s rows=%d (machine_disconnect; truth frozen until the next wake)", machine, n))
+			fmt.Sprintf("machine %s disconnected — %d process(es) entered offline (truth frozen until the next wake)", machine, n))
 	}
 	if err := o.machineConn.Disconnect(machine); err != nil {
 		return nil, err
@@ -617,7 +622,7 @@ func (o *Orchestrator) machineIdlePass(ttl time.Duration, now time.Time) int {
 			envID := o.idFor(name)
 			if n2, err := o.store.MarkMachineOffline(envID); err == nil && n2 > 0 {
 				o.auditEvent(envID, "process_event", "rows_offline",
-					fmt.Sprintf("machine=%s rows=%d (idle disconnect; truth frozen until the next wake)", name, n2))
+					fmt.Sprintf("machine %s idle-disconnected — %d process(es) entered offline (truth frozen until the next wake)", name, n2))
 			}
 			if err := o.machineConn.Disconnect(name); err != nil {
 				// disconnect raced/failed: rows come OUT of offline via a
@@ -730,7 +735,7 @@ func (o *Orchestrator) backgroundReconcilePass() {
 		envID := o.idFor(machine)
 		if n, err := o.store.MarkMachineOffline(envID); err == nil && n > 0 {
 			o.auditEvent(envID, "process_event", "rows_offline",
-				fmt.Sprintf("machine=%s rows=%d (events bridge down; truth frozen until recovery)", machine, n))
+				fmt.Sprintf("machine %s went offline (events bridge down) — %d process(es) entered offline (truth frozen until recovery)", machine, n))
 		}
 	}
 }
