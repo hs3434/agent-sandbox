@@ -600,6 +600,10 @@ func (a orchestratorFaceAdapter) AsyncList() []map[string]any {
 	return a.o.AsyncList()
 }
 
+func (a orchestratorFaceAdapter) AsyncListLive() []map[string]any {
+	return a.o.AsyncListLive()
+}
+
 func (a orchestratorFaceAdapter) AsyncRead(handleID string) (map[string]any, error) {
 	return a.o.AsyncRead(handleID)
 }

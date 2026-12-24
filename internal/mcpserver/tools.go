@@ -238,7 +238,14 @@ func (s *Server) toolAsyncList(ctx context.Context, args json.RawMessage) (any, 
 	if s.deps.Orch == nil {
 		return nil, s.backendUnavailable()
 	}
+	// default = live only (operator ruling 2026-12-24): the list answers
+	// "what is live"; finished/offline transitions arrive as notifications
+	// (_events piggyback / events tool). state=all restores the terminal
+	// window (newest 50 + truncated count).
 	rows := s.deps.Orch.AsyncList()
+	if argStr(args, "state") != "all" {
+		rows = s.deps.Orch.AsyncListLive()
+	}
 	return map[string]any{"handles": rows, "count": len(rows), "_events": s.piggyback(ctx)}, nil
 }
 

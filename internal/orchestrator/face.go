@@ -561,6 +561,20 @@ func (o *Orchestrator) shellsKey() map[string]any {
 // process's death — nor a dead process's life). Short TTL cache bounds the
 // probe cost when the list is called in bursts.
 func (o *Orchestrator) AsyncList() []map[string]any {
+	return o.asyncList(true)
+}
+
+// AsyncListLive is the default agent-facing view (operator ruling
+// 2026-12-24): RUNNING/OFFLINE rows and shell sessions only — the list
+// answers "what is live", and deaths/offline transitions arrive as
+// notifications (death events → _events piggyback / the events tool), so
+// finished work doesn't need to sit in the list. state=all restores the
+// terminal window.
+func (o *Orchestrator) AsyncListLive() []map[string]any {
+	return o.asyncList(false)
+}
+
+func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 	out := make([]map[string]any, 0, 8)
 	// session pseudo-rows (shell:<id>) — in-memory registry
 	o.mu.Lock()
@@ -599,6 +613,9 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 	for i := len(rows) - 1; i >= 0; i-- { // newest first (created_at ASC → walk back)
 		h := rows[i]
 		if h.State != "running" && h.State != "offline" {
+			if !includeTerminal {
+				continue // live-only view: deaths arrive via the event stream
+			}
 			terminalKept++
 			if terminalKept > AsyncListTerminalCap {
 				truncated++
@@ -623,7 +640,20 @@ func (o *Orchestrator) AsyncList() []map[string]any {
 			"note": fmt.Sprintf("%d terminal rows older than the newest %d are withheld (query async_read by handle_id; the ledger retains them)", truncated, AsyncListTerminalCap),
 		})
 	}
-	return o.withRunningTruth(out, rows, now)
+	out = o.withRunningTruth(out, rows, now)
+	// live-only view: drop terminal rows the truth-pull just resolved (a
+	// docker row that was ledger-running but actually died flips in place;
+	// if it flipped, it now belongs to the event stream, not the list)
+	if !includeTerminal {
+		live := out[:0]
+		for _, r := range out {
+			if st, _ := r["state"].(string); st == "running" || st == "offline" || st == "busy" || st == "healthy" || st == "degraded" {
+				live = append(live, r)
+			}
+		}
+		out = live
+	}
+	return out
 }
 
 // AsyncListTerminalCap is how many newest TERMINAL rows async_list serves
@@ -740,7 +770,7 @@ func (o *Orchestrator) AsyncRead(handleID string) (map[string]any, error) {
 	// never block: the state fields above are already the truth.
 	if h.ExeEnv == "companion" {
 		mc := o.backendFor(lastSeg(string(h.EnvID)))
-	if mc != nil {
+		if mc != nil {
 			if ft, isFT := mc.(interface {
 				FileTail(ctx context.Context, path string, maxBytes int64) ([]byte, error)
 			}); isFT {
@@ -931,7 +961,7 @@ func (o *Orchestrator) HandleState(handleID string) (map[string]any, error) {
 	}
 	if h.State == "running" && h.ExeEnv == "companion" {
 		mc := o.backendFor(lastSeg(string(h.EnvID)))
-	if mc != nil {
+		if mc != nil {
 			if wh, ok := mc.(interface {
 				WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
 			}); ok {

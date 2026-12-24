@@ -20,6 +20,7 @@ type OrchestratorFace interface {
 	MachineConnect(ctx context.Context, machine string) (map[string]any, error)
 	MachineDisconnect(machine string) (map[string]any, error)
 	AsyncList() []map[string]any
+	AsyncListLive() []map[string]any
 	AsyncRead(handleID string) (map[string]any, error)
 	AsyncKill(ctx context.Context, handleID string) (map[string]any, error)
 	FileRead(ctx context.Context, machine, path string) (string, error)

@@ -181,6 +181,8 @@ func (r *recordingOrch) MachineDisconnect(machine string) (map[string]any, error
 	return map[string]any{"machine": machine, "state": "disconnected"}, nil
 }
 func (r *recordingOrch) AsyncList() []map[string]any { return nil }
+
+func (r *recordingOrch) AsyncListLive() []map[string]any { return nil }
 func (r *recordingOrch) AsyncRead(handleID string) (map[string]any, error) {
 	return map[string]any{}, nil
 }
