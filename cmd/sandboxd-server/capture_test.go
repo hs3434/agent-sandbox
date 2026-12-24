@@ -52,7 +52,7 @@ func TestCaptureDrainCapUnaligned(t *testing.T) {
 	}
 	stdout, _, closer := captureDrain(f)
 	unit := strings.Repeat("y", 30000) // 30000 does not divide 32MB
-	for i := 0; i < 1200; i++ {       // 36MB total
+	for i := 0; i < 1200; i++ {        // 36MB total
 		if _, err := stdout.Write([]byte(unit)); err != nil {
 			t.Fatal(err)
 		}

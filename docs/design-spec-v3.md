@@ -2039,7 +2039,17 @@ dead），持续两个月才被全项目审计暴露。纪律：
   明文。两侧均待掩码方案（P1，见审计脱敏挂起项）。④ **ProtoVersion 1.0.0 → 1.1.0**——
   forensics 改动落在 companion 二进制，而 D-15 规定 handshake
   proto mismatch 是唯一重装触发器：bump 即让 win 侧下次连接自装
-  新代（漂移钉测试验证两侧镜像同步）
+  新代（漂移钉测试验证两侧镜像同步）。⑤ **部署悬挂链四重修复**（真机实案：
+  proto bump 后 daemon 重启，boot 部署协程在半死 sshd 上永久悬挂——
+  masterUp 的 `ssh -M -N -f` 用裸 exec.Command（ConnectTimeout 只管
+  TCP 握手，banner 阶段无限挂）→ ensureConnected 拨号循环无退避无限
+  重试 → 单飞槽位永不释放 → 后续 spawn 的 wg.Wait() 无预算等待 →
+  status/async 全家挂死而 ssh 直连路径正常）。修：masterUp 挂 2×
+  connectTO 硬预算 + CommandContext 硬杀；Ensure 单次 run 上
+  DeployBudget（默认 5m）天花板（context.Background 调用者也有界）；
+  joiner 的 wg.Wait 改 bounded join（超预算诚实失败，退避梯子管下次）；
+  拨号循环 2s 退避。原则：**每个后台协程必须有预算，每把可竞争的锁/
+  槽位必须有天花板**——预算不足只降速，预算缺失则永久挂死
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到

@@ -267,7 +267,15 @@ func (b *Backend) masterUp(st *machineState) error {
 		addr = st.target.User + "@" + st.target.Host
 	}
 	args = append(args, addr)
-	cmd := exec.Command("ssh", args...)
+	// Hard budget (2026-12-24 wedged-deploy incident): ConnectTimeout only
+	// bounds the TCP handshake — an sshd that accepts and then never sends
+	// its banner hangs `ssh -M -N -f` FOREVER (observed live: the boot
+	// deploy goroutine wedged here, the singleflight slot never released,
+	// and every later spawn queued behind wg.Wait() indefinitely). The
+	// master build gets the connect budget ×2 and a hard kill on expiry.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*DefaultConnectTO)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("master up %q: %w: %s", st.target.Name, err, tailStr(string(out), 300))
 	}

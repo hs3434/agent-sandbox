@@ -77,6 +77,7 @@ type Config struct {
 	MaxAttempts  int           // per-boot cap (default 3)
 	BackoffStart time.Duration // 30s
 	BackoffMax   time.Duration // 5m
+	DeployBudget time.Duration // ceiling for ONE Ensure run and for joiners waiting on it (default 5m; 2026-12-24 wedged-deploy incident)
 }
 
 func (c *Config) fill() {
@@ -98,6 +99,9 @@ func (c *Config) fill() {
 	if c.BackoffMax <= 0 {
 		c.BackoffMax = 5 * time.Minute
 	}
+	if c.DeployBudget <= 0 {
+		c.DeployBudget = 5 * time.Minute
+	}
 }
 
 // Deployer is per-machine singleflight (RT-2): one deploy in flight per
@@ -117,6 +121,7 @@ type machineDeploy struct {
 	attempts   int
 	nextRetry  time.Time
 	inFlight   *sync.WaitGroup // singleflight slot (nil = idle)
+	joinedErr  error           // the winner's outcome, read by bounded joiners
 }
 
 // New creates a deployer; audit receives one row per install action.
@@ -149,13 +154,28 @@ func (d *Deployer) Ensure(ctx context.Context, machine string, trigger Trigger) 
 	if md.inFlight != nil {
 		wg := md.inFlight
 		d.mu.Unlock()
-		wg.Wait() // join; the winner set the final state
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if md.state == StateActive {
-			return nil
+		// Bounded join (2026-12-24 wedged-deploy incident): an in-flight
+		// deploy can take minutes (swap+upload+verify+start+probe), but it
+		// must never be an unbounded wait — a wedged winner used to pin
+		// every later caller here forever (spawn tool calls hung past the
+		// MCP timeout). The joiner gives the winner a full pipeline budget;
+		// past that it fails honestly and the retry/backoff ladder governs
+		// the next attempt.
+		joined := make(chan error, 1)
+		go func() { wg.Wait(); joined <- md.joinedErr }()
+		select {
+		case err := <-joined:
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if md.state == StateActive && err == nil {
+				return nil
+			}
+			return fmt.Errorf("deploy %q: joined failed run: %s", machine, md.failReason)
+		case <-time.After(d.cfg.DeployBudget):
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return fmt.Errorf("deploy %q: joined run exceeded budget %v (in flight), retry later", machine, d.cfg.DeployBudget)
 		}
-		return fmt.Errorf("deploy %q: joined failed run: %s", machine, md.failReason)
 	}
 	if md.attempts >= d.cfg.MaxAttempts && time.Now().Before(md.nextRetry) {
 		defer d.mu.Unlock()
@@ -170,7 +190,15 @@ func (d *Deployer) Ensure(ctx context.Context, machine string, trigger Trigger) 
 	md.failReason = ""
 	d.mu.Unlock()
 
-	err := d.run(ctx, machine, trigger, md)
+	// The run gets a hard ceiling even when the caller passed a
+	// context.Background() (the boot armer does): transport layers have
+	// their own timeouts now (masterUp hard kill, probe budgets), but the
+	// ceiling is the belt — a wedged transport can never wedge the slot
+	// forever again (2026-12-24 incident).
+	runCtx, runCancel := context.WithTimeout(ctx, d.cfg.DeployBudget)
+	defer runCancel()
+	err := d.run(runCtx, machine, trigger, md)
+	md.joinedErr = err
 
 	d.mu.Lock()
 	md.inFlight = nil

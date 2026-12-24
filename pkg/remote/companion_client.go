@@ -447,9 +447,18 @@ func (c *CompanionClient) ensureConnected(ctx context.Context) (net.Conn, *bufio
 			return conn, br, nil
 		}
 		// dial failed: retry while the caller's budget lasts (the ctx
-		// deadline governs; parked flips re-checked at the top)
+		// deadline governs; parked flips re-checked at the top). Backoff
+		// between rounds (2026-12-24 wedged-deploy incident): a hot loop
+		// here pinned the dial slot while hammering ssh at full speed —
+		// and with a budgetless caller (boot armer) it spun forever. The
+		// 2s gap gives sshd time to breathe; the ctx still governs exit.
 		if ctx.Err() != nil {
 			return nil, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, err
+		case <-time.After(2 * time.Second):
 		}
 	}
 }
