@@ -388,6 +388,62 @@ func (s *Supervisor) ExitFilePath(handleID string) string {
 	return filepath.Join(s.dir, "exit-"+handleID)
 }
 
+// Forensics assembles the post-mortem facts for one handle (2026-12-24:
+// spawn-then-instant-death went exit_unknown with no WHY — same command
+// reproduced healthy 4/4 afterwards). Read-only, lock-consistent: the row's
+// lifecycle fields, whether the wrapper exit file exists, whether a kill
+// intent was marked, and the last bytes of the capture log (wrapper/shell
+// crashes leave their stderr there). The daemon-side OnDead hook logs this
+// whenever a verdict is exit_unknown — next incident carries its evidence.
+func (s *Supervisor) Forensics(handleID string) map[string]any {
+	s.mu.Lock()
+	p, ok := s.procs[handleID]
+	var started, exited, state, cmd string
+	var pgid int
+	if ok {
+		started, exited, state, cmd = p.StartedAt, p.ExitedAt, p.State, p.Cmd
+		pgid = p.PGID
+	}
+	marked := s.killMarks[handleID]
+	s.mu.Unlock()
+
+	out := map[string]any{"handle_id": handleID}
+	if !ok {
+		out["row"] = "absent" // pre-ledger or already GC'd: say so
+		return out
+	}
+	out["state"] = state
+	out["pgid"] = pgid
+	out["cmd"] = cmd
+	out["started_at"] = started
+	out["exited_at"] = exited
+	if t, err := time.Parse(time.RFC3339, started); err == nil && exited != "" {
+		if te, err2 := time.Parse(time.RFC3339, exited); err2 == nil {
+			out["lifetime_ms"] = te.Sub(t).Milliseconds()
+		}
+	}
+	exitPath := s.ExitFilePath(handleID)
+	if _, err := os.Stat(exitPath); err != nil {
+		out["exit_file"] = "absent"
+	} else if data, err := os.ReadFile(exitPath); err == nil {
+		out["exit_file"] = strings.TrimSpace(string(data))
+	} else {
+		out["exit_file"] = "unreadable"
+	}
+	out["kill_marked"] = marked
+	// capture tail: stdout+stderr of the wrapper (D-41) — a crashing shell
+	// or a failing inline command leaves its last words here
+	capPath := filepath.Join(s.dir, "out-"+handleID+".log")
+	if data, err := os.ReadFile(capPath); err == nil && len(data) > 0 {
+		const tail = 512
+		if len(data) > tail {
+			data = data[len(data)-tail:]
+		}
+		out["capture_tail"] = strings.TrimSpace(string(data))
+	}
+	return out
+}
+
 // SetPGID backfills the group leader pid after the fork (ExecAsync reserves
 // the row first so the cap + idempotency gates see the allocation).
 func (s *Supervisor) SetPGID(handleID string, pgid int) {

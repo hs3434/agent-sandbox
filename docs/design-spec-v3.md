@@ -2025,6 +2025,18 @@ dead），持续两个月才被全项目审计暴露。纪律：
   数据齐全；正常序 + 双重判决）；orchestrator 早死替身（ExecAsync 返
   回前触发钩子 → born-dead + 早到判决审计在案 + 元数据齐全）；健康替
   身 → 零早到路径泄漏
+- 修订（2026-12-24 收尾轮 ㊽）: ① **死包清除**——pkg/snapshot +
+  pkg/policy 全仓零消费者（AD-004 证据门：出生即超前建设），删除；
+  P2 消费者出现时从 git 史复活。② **spawn 验尸纪律**——companion 的
+  exit_unknown 判决从此携带证据包（Forensics：行生命周期/寿命毫秒、
+  wrapper exit 文件存在性、kill 意图标记、capture 尾巴 512B），OnDead
+  钩子对 exit_unknown 判决落 server.log 一条 forensics JSON（exited(N)/
+  signaled(N) 是已理解死亡，不落噪音）。起因：生产实案 spawn 后
+  ~100ms 即死、exit_unknown 无 WHY、同命令 4/4 复现健康——下次案发
+  必有证据。③ Python 版审计脱敏核查结论：**两版本暴露面相同**——
+  sandbox-mcp 的 _CONTENT_KEYS={"content"} 只对 file_write 内容做
+  SHA-256 指纹，shell_exec 的 cmd 全参数原样入账；Go 版 cmd 列同为
+  明文。两侧均待掩码方案（P1，见审计脱敏挂起项）
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到

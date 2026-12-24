@@ -153,6 +153,18 @@ func main() {
 		})
 	}
 	sup.OnDead(func(handleID string, terminal string) {
+		// post-mortem discipline (2026-12-24): an exit_unknown verdict with
+		// no WHY is a standing mystery — log the forensics bundle whenever
+		// the honest-unknown verdict fires, so the next incident carries
+		// its evidence (lifecycle, exit-file presence, kill mark, capture
+		// tail). exited(N)/signaled(N) are understood deaths: no noise.
+		if terminal == "exit_unknown" {
+			if f := sup.Forensics(handleID); len(f) > 0 {
+				if b, err := json.Marshal(f); err == nil {
+					log.Printf("forensics: %s", b)
+				}
+			}
+		}
 		pushEvent(map[string]any{
 			"event": "process.exited", "handle_id": handleID, "terminal": terminal,
 		})

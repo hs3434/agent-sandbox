@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -379,5 +380,49 @@ func TestCaptureSweepNegativeWindowFallsBack(t *testing.T) {
 	s.SetCaptureRetentionHours(-5) // refused internally
 	if got := s.SweptCaptures(); got != 0 {
 		t.Fatalf("negative window must keep the default (file still young enough): swept=%d", got)
+	}
+}
+
+func TestForensicsBundleShape(t *testing.T) {
+	// post-mortem discipline (2026-12-24): an exit_unknown verdict must
+	// carry its evidence — lifecycle, exit-file presence, kill mark,
+	// capture tail. POSITIVE arm: a dead row with artifacts answers them.
+	// NEGATIVE arm: an unknown handle says "absent" instead of inventing.
+	dir := t.TempDir()
+	s, _ := NewSupervisor(dir)
+	s.exitFileFor = func(handleID string) string {
+		return filepath.Join(dir, "exit-"+handleID)
+	}
+	// fixtures: terminal row + absent exit file + capture tail + kill mark
+	p := &Proc{HandleID: "cp-fx", PGID: 999001, Cmd: "sleep 1",
+		State:     ProcUnknown,
+		StartedAt: time.Now().Add(-2 * time.Second).UTC().Format(time.RFC3339),
+		ExitedAt:  time.Now().UTC().Format(time.RFC3339)}
+	s.mu.Lock()
+	s.procs["cp-fx"] = p
+	s.killMarks["cp-fx"] = true
+	s.mu.Unlock()
+	if err := os.WriteFile(filepath.Join(dir, "out-cp-fx.log"), []byte("wrapper crashed\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// exit file deliberately ABSENT (the exit_unknown shape)
+	f := s.Forensics("cp-fx")
+	if f["row"] == "absent" {
+		t.Fatal("row should be known")
+	}
+	if f["state"] != ProcUnknown || f["exit_file"] != "absent" || f["kill_marked"] != true {
+		t.Fatalf("forensics facts wrong: %v", f)
+	}
+	if tail, _ := f["capture_tail"].(string); !strings.Contains(tail, "wrapper crashed") {
+		t.Fatalf("capture tail missing: %v", f["capture_tail"])
+	}
+	lm, _ := f["lifetime_ms"].(int64)
+	if lm <= 0 || lm > 10_000 {
+		t.Fatalf("lifetime implausible: %v", f["lifetime_ms"])
+	}
+	// NEGATIVE arm: unknown handle → honest "absent", no invented fields
+	f2 := s.Forensics("cp-nope")
+	if f2["row"] != "absent" || len(f2) != 2 {
+		t.Fatalf("unknown handle forensics must be minimal: %v", f2)
 	}
 }
