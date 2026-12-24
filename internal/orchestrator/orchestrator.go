@@ -176,6 +176,19 @@ func New(deps Deps) (*Orchestrator, error) {
 		sessCtxCancel: sessCancel,
 	}
 	o.reconcileHandles(deps.Backend)
+	// death hook wired ONCE at construction (2026-12-24 live find): the
+	// spawn-path lazy wiring left a window where the boot re-anchored
+	// reapers' verdicts went to a nil hook and vanished silently — the
+	// ledger row stayed running forever even though the death-watch was
+	// alive and judging (reaper fires on container kill after restart →
+	// nobody home). o.markHandleDead is a bound method on the fully
+	// constructed receiver: safe past this point, and spawn-path
+	// SetHandleDeadHook calls become idempotent re-writes of the same fn.
+	if be, ok := deps.Backend.(interface {
+		SetHandleDeadHook(func(handleID string, terminal string))
+	}); ok {
+		be.SetHandleDeadHook(o.markHandleDead)
+	}
 	o.startCaptureSweep()
 	o.startSessionSweep()
 	o.startMachineIdleSweep()
