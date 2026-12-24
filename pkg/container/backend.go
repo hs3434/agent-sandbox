@@ -673,24 +673,26 @@ func (b *Backend) reapHandle(h *Handle, name string, innerPid int, starttime str
 	}()
 }
 
-// ReapHandleByID re-arms the death-watch reaper for a running handle after a
-// sandboxd restart (C-4 boot resurrection; L5 reattach's docker twin). The
-// reaper is the same code path as launch-time (reapHandle) — one semantic.
-// Returns false when the handle's identity can't be re-derived (pre-ledger
-// row, container gone): caller keeps the ledger as-is (honest last-known).
-func (b *Backend) ReapHandleByID(handleID string) bool {
-	insp, err := b.cli.ContainerExecInspect(context.Background(), handleID)
-	if err != nil {
-		return false // exec instance gone: docker truth says dead; ledger holds
+// ReapHandleByID re-arms the death-watch reaper for a running async row
+// after a platform restart (C-4 boot resurrection; L5 reattach's docker
+// twin). The pid anchor comes from the LEDGER ROW (PGID = the container-
+// namespace pid captured at spawn); starttime is re-read now — the old
+// inspect gate probed the LAUNCH exec instance, which finishes at spawn
+// and says nothing about the detached payload (a false oracle that made
+// this method permanently return false; found live 2026-12-24).
+// Returns false when the pid anchor is unusable: the row stays running
+// and unwatched until the next boot reconcile (honest last-known).
+func (b *Backend) ReapHandleByID(envID resource.ResourceID, handleID string, pid int) bool {
+	if pid <= 1 {
+		return false
 	}
-	if !insp.Running {
-		return false // caller's probe path resolves the terminal state
-	}
-	// still running: re-derive the identity anchor for the reaper. The
-	// launch-time pid is recoverable from the wrapper's own traces — but
-	// /proc-anchored starttime needs the pid. Fall back to pid-less watching
-	// via exec-inspect-only probe when the pid can't be recovered.
-	go b.watchExecInspect(handleID)
+	name := b.containerName(envID)
+	// starttime may race the payload's death (read fails → ""): reapHandle
+	// still resolves it — kill -0 answers dead and the wrapper exit file
+	// persists in the container, so the real code lands.
+	starttime := b.readStarttime(name, pid)
+	h := &Handle{ID: handleID, EnvID: envID, ExecID: handleID, PGID: pid, State: HandleRunning}
+	b.reapHandle(h, name, pid, starttime, nil)
 	return true
 }
 
@@ -719,36 +721,6 @@ func (b *Backend) watchBuildImage(handleID, tag string) {
 		if err == nil {
 			if fn := b.handleDeadHook(); fn != nil {
 				fn(handleID, "exited(0)")
-			}
-			return
-		}
-	}
-}
-
-// watchExecInspect polls exec-inspect for a resurrected row (no pid anchor —
-// the process is inside the container and its launch context is gone). Less
-// precise than the pid reaper but honest: only exec-inspect truth flips it.
-func (b *Backend) watchExecInspect(handleID string) {
-	poll := time.NewTicker(2 * time.Second)
-	defer poll.Stop()
-	for range poll.C {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		insp, err := b.cli.ContainerExecInspect(ctx, handleID)
-		cancel()
-		if err != nil {
-			if isNotFound(err) {
-				// exec instance vanished: container restart/prune — unknown end
-				if fn := b.handleDeadHook(); fn != nil {
-					fn(handleID, "exit_unknown")
-				}
-				return
-			}
-			continue // transient: not a death fact
-		}
-		if !insp.Running {
-			term := fmt.Sprintf("exited(%d)", insp.ExitCode)
-			if fn := b.handleDeadHook(); fn != nil {
-				fn(handleID, term)
 			}
 			return
 		}

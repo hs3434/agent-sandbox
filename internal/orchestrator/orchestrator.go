@@ -875,12 +875,18 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 			continue
 		}
 		// companion rows route to their machine's daemon truth (D-21: the
-		// ledger must never assert a terminal state a live process refutes);
-		// docker rows keep the exec-inspect probe.
-		var resolved bool
-		var running bool
-		var exitCode int
+		// ledger must never assert a terminal state a live process refutes).
+		// Docker rows are NOT probed here: the old launch-exec WaitHandle
+		// probe was the false-death oracle (the launch exec finishes at
+		// spawn — probing it "resolved" live payloads to exited(0), the
+		// pullDockerTruth bug's boot-path twin, found live 2026-12-24).
+		// Boot truth for docker rows = the LEDGER-ANCHORED reaper: pid from
+		// the row's own PGID (captured at spawn), death-watch re-armed; its
+		// verdicts carry the wrapper's real exit code (or honest unknowns).
 		if h.ExeEnv == "companion" {
+			var resolved bool
+			var running bool
+			var exitCode int
 			mc := o.backendFor(lastSeg(string(h.EnvID)))
 			if mc != nil {
 				if wh, ok := mc.(interface {
@@ -896,46 +902,27 @@ func (o *Orchestrator) reconcileHandles(be lifecycleOps) {
 					}
 				}
 			}
-		} else {
-			wh, ok := be.(interface {
-				WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
-			})
-			if !ok {
-				return
+			// unresolved (probe failed / companion absent) is NOT a death
+			// fact: leave the row running — the next reconcile or death
+			// event resolves it honestly (fabricating exit_unknown for a
+			// maybe-live process is the exact lie D-21 bans).
+			if resolved && !running {
+				term := "exit_unknown"
+				if exitCode >= 0 {
+					term = fmt.Sprintf("exited(%d)", exitCode)
+				}
+				_ = o.store.MarkHandleDead(h.ID, term)
+				o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: handle dead at boot", h.ID+" "+term)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			got, err := wh.WaitHandle(ctx, h.ID)
-			cancel()
-			if err == nil && got != nil {
-				resolved = true
-				running = got.State == container.HandleRunning
-				exitCode = got.ExitCode
-			}
-		}
-		// unresolved (probe failed / companion absent) is NOT a death fact:
-		// leave the row running — the next reconcile or death event resolves
-		// it honestly (fabricating exit_unknown for a maybe-live process is
-		// the exact lie D-21 bans).
-		if resolved && !running {
-			// companion truth carries the real exit code (exited(N)/signaled);
-			// only the docker probe's NotFound fallback (-1) is truly unknown
-			term := "exit_unknown"
-			if exitCode >= 0 {
-				term = fmt.Sprintf("exited(%d)", exitCode)
-			}
-			_ = o.store.MarkHandleDead(h.ID, term)
-			o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: handle dead at boot", h.ID+" "+term)
 			continue
 		}
-		// resolved-and-running (or unresolved) docker exec rows: re-arm the
-		// reaper (C-4, L5 reattach symmetry) — death-watch resumes, the row
-		// needs no stale marker because the probe just answered for it.
-		if h.ExeEnv == "docker" && !strings.HasPrefix(h.ID, "bld-") {
-			if b, ok := o.backend.(interface {
-				ReapHandleByID(handleID string) bool
-			}); ok && b.ReapHandleByID(h.ID) {
-				o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: reaper re-armed", h.ID)
-			}
+		// docker exec row: re-arm the ledger-anchored reaper (C-4, L5
+		// reattach symmetry) — death-watch resumes with the pid the row
+		// carried across the restart.
+		if b, ok := o.backend.(interface {
+			ReapHandleByID(envID resource.ResourceID, handleID string, pid int) bool
+		}); ok && b.ReapHandleByID(h.EnvID, h.ID, h.PGID) {
+			o.auditEvent(resource.ResourceID(h.EnvID), "process_event", "reconcile: reaper re-armed", h.ID)
 		}
 	}
 }

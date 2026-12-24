@@ -671,8 +671,7 @@ func (o *Orchestrator) asyncList(includeTerminal bool) []map[string]any {
 	// live-only view: RUNNING rows + the just-surfaced once-notices survive
 	// (operator refinement: offline rows excluded — a frozen row is
 	// machine-level truth, not a running process; status owns that axis).
-	// The in-place flip (docker running→dead via pullDockerTruth) keeps its
-	// row HERE deliberately: it IS the one-time death notice. Shell
+	// A row that flips in place is kept: it IS the one-time notice. Shell
 	// sessions keep health states (busy/healthy/degraded are live).
 	if !includeTerminal {
 		live := out[:0]
@@ -925,29 +924,6 @@ func tailStr(s string, n int) string {
 		return s
 	}
 	return s[len(s)-n:]
-}
-
-// ResurrectBootReapers re-arms the docker-axis reaper for running exec rows
-// after a restart (C-4): the companion L5 reattach's docker twin. Dead rows
-// flip honest terminal state; live rows go back under death-watch. Build
-// rows can't be probed (not a process) — AsyncList marks them stale.
-func (o *Orchestrator) ResurrectBootReapers() int {
-	rows, err := o.store.ListRunningHandles()
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, h := range rows {
-		if h.ExeEnv != "docker" || strings.HasPrefix(h.ID, "bld-") {
-			continue // builds are the stale-marked exception; companion has L5
-		}
-		if b, ok := o.backendFor(lastSeg(string(h.EnvID))).(interface {
-			ReapHandleByID(handleID string) bool
-		}); ok && b.ReapHandleByID(h.ID) {
-			n++
-		}
-	}
-	return n
 }
 
 // HandleState resolves one handle (process_wait surface). Ledger-only is a

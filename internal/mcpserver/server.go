@@ -1,4 +1,4 @@
-// Package mcpserver assembles the P0 tool face (17 tools / 5 families,
+// Package mcpserver assembles the P0 tool face (21 tools / 7 families,
 // spec §4): MCP tools delegate to the orchestrator/store/audit composition;
 // every response carries piggyback body events (v3.17感知栈).
 //

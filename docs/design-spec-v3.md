@@ -1958,9 +1958,13 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   判 exit_unknown（D-21：包装文件随容器同灭，真实码不可达）；㊷
   **删除 pullDockerTruth 假死拉取**——async_list 的 docker 拉真值
   探的是发射 exec 实例（setsid 发射器秒退），每个异步行首次拉取即
-  被假判 exited(0) 而payload 还活着（真机抓到：fin 两行死期前数
+  被假判 exited(0) 而 payload 还活着（真机抓到：fin 两行死期前数
   分钟被 async_list 流量假杀）；docker 轴进程真值归 reaper 独有，
-  async_list 只服务账本（bld- 行保留 stale 标记，C-4）
+  async_list 只服务账本（bld- 行保留 stale 标记，C-4）；同轮修正
+  boot 对账的 launch-exec WaitHandle 探测（同根假死 oracle）为
+  **账本锚定 reaper 重挂**（pid 取自行内 PGID），ReapHandleByID/
+  watchExecInspect 旧 inspect 门与 ResurrectBootReapers（无消费者）
+  一并删除；㊴ 所述"拉真值翻转保留为一次性死亡通知"随之作废
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
