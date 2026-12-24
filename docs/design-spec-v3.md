@@ -1948,6 +1948,19 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   （MarkHandleRunning / reconcileMachineRows 唤醒时 ClearShown 重置；
   docker running→dead 的拉真值翻转保留为一次性死亡通知）。state=all
   不受影响（全量窗口）
+- 修订（2026-12-24 docker 轴监控轮）: ㊵ **reaper 探测节奏旋钮**——
+  limits.reaper_probe_ms（I6 层 1），默认 500ms → 2s（算账裁决：
+  500ms 下每个异步进程 ~1-3% 单核探测开销，死亡通知延迟无关键性；
+  宽限窗口改为按时间 3s 计，不随间隔缩放）；㊶ **reaper 识别
+  "is not running"**——真机发现：docker kill 后容器是 exited 而非
+  removed，探测 exec 报错不含 "No such"，旧检查把死亡当暂态无限
+  空转、行永挂 running；现在 removed/exited 两种身体级死亡都诚实
+  判 exit_unknown（D-21：包装文件随容器同灭，真实码不可达）；㊷
+  **删除 pullDockerTruth 假死拉取**——async_list 的 docker 拉真值
+  探的是发射 exec 实例（setsid 发射器秒退），每个异步行首次拉取即
+  被假判 exited(0) 而payload 还活着（真机抓到：fin 两行死期前数
+  分钟被 async_list 流量假杀）；docker 轴进程真值归 reaper 独有，
+  async_list 只服务账本（bld- 行保留 stale 标记，C-4）
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
