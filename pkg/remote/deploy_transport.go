@@ -132,7 +132,15 @@ func (t *deployTransport) CompanionPing(ctx context.Context, machine string) (st
 	if cc == nil {
 		return "", false
 	}
-	return cc.PingVersion(ctx)
+	// Short ceiling (2026-12-24 wedged-deploy incident, refined): a ping
+	// through a half-dead transport used to dial-retry until the WHOLE run
+	// budget burned (5min per attempt — the swap that would have fixed the
+	// transport never got its turn). A ping is a probe: it must fail fast
+	// so the pipeline advances to the repair tiers. ShutdownRPC already
+	// wraps at 10s; ping gets the same shape.
+	ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return cc.PingVersion(ctx2)
 }
 
 func (t *deployTransport) ShutdownRPC(ctx context.Context, machine string) bool {
