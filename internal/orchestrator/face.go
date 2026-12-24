@@ -701,9 +701,15 @@ func noticedSet(ids []string, id string) bool {
 // (2026-12-24 payload-tax fix). Non-terminal rows bypass the cap.
 const AsyncListTerminalCap = 50
 
-// withRunningTruth applies the liveness pulls that used to live inline in
-// AsyncList's row loop: docker running rows re-probed (2s TTL cache), build
-// rows marked stale-unknown.
+// withRunningTruth marks build rows stale-unknown in the emitted view
+// (C-4 build exception). Docker exec rows are NOT probed here anymore:
+// the old pullDockerTruth probed the LAUNCH exec instance (a `setsid … &
+// echo $!` one-shot that finishes at spawn), so every async row's first
+// pull "resolved" to exited(0) while the payload process was still
+// running — a false death (found live 2026-12-24: two `fin` rows flipped
+// exited(0) minutes before their sleep deadline). Process truth for the
+// docker axis belongs to the reaper (500ms→2s death-watch with the exit
+// wrapper and the pid-reuse anchor); async_list just serves the ledger.
 func (o *Orchestrator) withRunningTruth(out []map[string]any, rows []store.Handle, now time.Time) []map[string]any {
 	for i := len(rows) - 1; i >= 0; i-- {
 		h := rows[i]
@@ -721,53 +727,12 @@ func (o *Orchestrator) withRunningTruth(out []map[string]any, rows []store.Handl
 		if row == nil {
 			continue // truncated terminal row or absent: nothing to refresh
 		}
-		// docker running rows: pull truth before asserting liveness
-		if h.ExeEnv == "docker" {
-			if o.pullDockerTruth(&h, now) {
-				row["state"] = h.State
-				row["exit_reason"] = h.ExitReason
-			}
-		}
 		// build rows resurrect-unknown: stale marker (C-4 build exception)
 		if strings.HasPrefix(h.ID, "bld-") {
 			row["stale"] = true
 		}
 	}
 	return out
-}
-
-// pullDockerTruth re-probes one running docker exec row (HandleState's
-// pull-truth path, shared shape). Returns true when truth changed the row.
-func (o *Orchestrator) pullDockerTruth(h *store.Handle, now time.Time) bool {
-	o.mu.Lock()
-	cached, ok := o.pullCache[h.ID]
-	o.mu.Unlock()
-	if ok && now.Sub(cached) < 2*time.Second {
-		return false // TTL: burst calls don't multiply probes
-	}
-	updated := false
-	mc := o.backendFor(lastSeg(string(h.EnvID)))
-	if mc != nil {
-		if wh, ok := mc.(interface {
-			WaitHandle(ctx context.Context, handleID string) (*container.Handle, error)
-		}); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			got, err := wh.WaitHandle(ctx, h.ID)
-			cancel()
-			if err == nil && got != nil {
-				if got.State != container.HandleRunning {
-					h.State = "dead"
-					h.ExitReason = fmt.Sprintf("exited(%d)", got.ExitCode)
-					_ = o.store.PutHandle(*h)
-					updated = true
-				}
-			}
-		}
-	}
-	o.mu.Lock()
-	o.pullCache[h.ID] = now
-	o.mu.Unlock()
-	return updated
 }
 
 // AsyncRead reads one async artifact (D-33): shell sessions answer with a
@@ -976,11 +941,6 @@ func (o *Orchestrator) ResurrectBootReapers() int {
 		if h.ExeEnv != "docker" || strings.HasPrefix(h.ID, "bld-") {
 			continue // builds are the stale-marked exception; companion has L5
 		}
-		o.mu.Lock()
-		if o.pullCache == nil {
-			o.pullCache = map[string]time.Time{}
-		}
-		o.mu.Unlock()
 		if b, ok := o.backendFor(lastSeg(string(h.EnvID))).(interface {
 			ReapHandleByID(handleID string) bool
 		}); ok && b.ReapHandleByID(h.ID) {

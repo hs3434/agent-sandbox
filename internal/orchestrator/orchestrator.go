@@ -116,7 +116,6 @@ type Orchestrator struct {
 	defaultEnvName  string                                                   // follow-style default (dwelling ops switch)
 	execTimeout     time.Duration                                            // I6: config override ?: 60s contract default
 	imageLister     func() ([]string, error)                                 // docker image enumeration (nil = unsupported)
-	pullCache       map[string]time.Time                                     // async_list pull-truth TTL (burst calls don't multiply probes)
 	captureHours    int                                                      // docker-axis capture sweep window (D-38, 0 = 24h)
 	auditDays       int                                                      // audit ledger prune window (0 = keep forever — the default)
 	ensureDeploy    func(ctx context.Context, machine, trigger string) error // unattended deploy hook (e2994cbd D-42; nil = none)
@@ -175,7 +174,6 @@ func New(deps Deps) (*Orchestrator, error) {
 		sweepInterval:   deps.SweepInterval, ensureDeploy: deps.EnsureDeployed,
 		sessCtx:       sessCtx,
 		sessCtxCancel: sessCancel,
-		pullCache:     map[string]time.Time{},
 	}
 	o.reconcileHandles(deps.Backend)
 	o.startCaptureSweep()
