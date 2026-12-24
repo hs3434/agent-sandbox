@@ -145,6 +145,10 @@ func (o *Orchestrator) ShellExec(ctx context.Context, machine, shellID string, a
 		}); err != nil {
 			return nil, fmt.Errorf("ledger write (write-ahead): %w", err)
 		}
+		// early-death latch drain: a verdict that arrived while the RPC was
+		// in flight re-judges the row BEFORE this call returns — the agent
+		// sees born-dead truth, never a running flicker (2026-12-24 finding)
+		o.consumePendingVerdict(h.ID)
 		ef, isC := be.(interface {
 			SetHandleDeadHook(func(handleID string, terminal string))
 		})
@@ -368,6 +372,9 @@ func (o *Orchestrator) BuildAsync(ctx context.Context, envID, tag, dockerfile st
 	}); err != nil {
 		return nil, fmt.Errorf("ledger write (write-ahead): %w", err)
 	}
+	// early-death latch drain (twin of the shell_exec async site): build
+	// verdicts ride the same concurrent push channel
+	o.consumePendingVerdict(h.ID)
 	o.auditEvent(id, "tool_call", "container_build async", h.Cmd)
 	// build death hook: same plumbing as exec handles (markHandleDead routes
 	// bld- terminals to image_built/build_failed audit verbs)
@@ -1179,15 +1186,69 @@ func (o *Orchestrator) markHandleDead(handleID string, terminal string) {
 	if terminal == "" {
 		terminal = "exit_unknown" // the one coercion allowed: absent → unknown, never 0 (D-21)
 	}
+	// Early-death latch (2026-12-24 prod finding): the death push rides the
+	// events channel, concurrent with the spawn path's write-ahead ledger
+	// write. A verdict that lands BEFORE its row exists used to be audited
+	// "(unrecorded)" and dropped — a stale-running corpse the next reconcile
+	// had to clean up. Latch it: PutHandle consumes the latch (consume-
+	// before-write, so the dead row can never flicker running in the
+	// visible ledger).
+	o.pendingMu.Lock()
+	if len(o.pendingVerdicts) >= 64 { // ring cap: dead-ledger pathology can't grow memory
+		o.pendingVerdicts = o.pendingVerdicts[1:]
+	}
+	o.pendingVerdicts = append(o.pendingVerdicts, pendingVerdict{handleID: handleID, terminal: terminal, at: time.Now()})
+	o.pendingMu.Unlock()
 	if err := o.store.MarkHandleDead(handleID, terminal); err != nil {
-		// unknown handle = pre-ledger leftover; the fact is still auditable
-		o.auditEvent("", "process_event", "handle dead (unrecorded)", handleID+" "+terminal)
+		// unknown handle = verdict latched above, awaiting the row (spawn in
+		// flight). The fact is still auditable — but the truth lives in the
+		// latch now, not in a dropped event.
+		o.auditEvent("", "process_event", "handle dead (latched, row pending)", handleID+" "+terminal)
 		return
 	}
+	// row existed: the latch entry is consumed by the ledger-write paths
+	// (consumePendingVerdict before PutHandle); pop ours so it can't
+	// double-fire on a later re-ledger of the same id.
+	o.consumePendingVerdict(handleID)
 	o.auditEvent("", "process_event", "handle dead", handleID+" "+terminal)
 	// async liveness is LEDGER truth (AD-041 revision): no counter to exit —
 	// the machine's busy-ness re-derives from running rows on every sweep,
 	// so a missed or duplicated death event cannot pin a machine busy.
+}
+
+// consumePendingVerdict drains any latched verdicts for handleID into the
+// ledger BEFORE the spawn path's write-ahead row becomes visible: the row
+// is born dead (or re-judged dead) instead of flickering running. Called
+// from the two write-ahead sites (shell_exec async, container_build) right
+// after PutHandle.
+func (o *Orchestrator) consumePendingVerdict(handleID string) {
+	for {
+		o.pendingMu.Lock()
+		idx := -1
+		for i, pv := range o.pendingVerdicts {
+			if pv.handleID == handleID {
+				idx = i
+				break
+			}
+		}
+		if idx == -1 {
+			o.pendingMu.Unlock()
+			return // nothing latched: normal case
+		}
+		pv := o.pendingVerdicts[idx]
+		o.pendingVerdicts = append(o.pendingVerdicts[:idx], o.pendingVerdicts[idx+1:]...)
+		o.pendingMu.Unlock()
+
+		if err := o.store.MarkHandleDead(handleID, pv.terminal); err != nil {
+			// row vanished between PutHandle and consume — keep the audit
+			// trail honest, drop the latch (row truth outranks the latch).
+			o.auditEvent("", "process_event", "latched verdict unappliable", handleID+" "+pv.terminal)
+			return
+		}
+		o.auditEvent("", "process_event", "early-death latch applied", handleID+" "+pv.terminal)
+		// loop: multiple verdicts for one id (shouldn't happen — a dead
+		// process can't die twice — but the latch is drained defensively)
+	}
 }
 
 // searchGlob / listFiles: P0 host-side walk for the docker backend (workdir
