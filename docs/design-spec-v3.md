@@ -1964,7 +1964,11 @@ P0 阶段只强制可测的（自愈/放行/不可变/冷启动/exec——凭证
   boot 对账的 launch-exec WaitHandle 探测（同根假死 oracle）为
   **账本锚定 reaper 重挂**（pid 取自行内 PGID），ReapHandleByID/
   watchExecInspect 旧 inspect 门与 ResurrectBootReapers（无消费者）
-  一并删除；㊴ 所述"拉真值翻转保留为一次性死亡通知"随之作废
+  一并删除；㊴ 所述"拉真值翻转保留为一次性死亡通知"随之作废；㊸ **死亡钩子构造期接线**——真机抓到：钩子原在 spawn 路径
+  懒接线，boot 对账重挂的 reaper 判决落进 nil 钩子静默蒸发（跨重启
+  kill 后行永挂 running）；现在 New() 里 reconcileHandles 之后一次
+  接线（spawn 路径的接线成为幂等重写），跨重启链路真机验证：
+  存活行跨重启不假杀 → boot 重挂 → kill 后 +1.9s 判 exit_unknown
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
