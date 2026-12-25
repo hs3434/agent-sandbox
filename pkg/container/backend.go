@@ -919,8 +919,14 @@ func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (strin
 }
 
 // writeFileViaExec writes any container-namespace path through exec:
-// stdin-free — content travels as base64 inside the command, staged to a
-// same-dir temp then mv (atomic overwrite, same as the companion axis).
+// content streams as base64 over exec STDIN, staged to a same-dir temp then
+// mv (atomic overwrite, same as the companion axis).
+//
+// Stdin feed, not a command argument (2026-12-25 scale finding): the old
+// `echo <b64> | base64 -d` embedded the payload in the sh -c argv, which
+// hits the kernel's 128KB per-argument limit (MAX_ARG_STRLEN) at ~96KB of
+// content — writes above that failed with exit 255 while the contract cap
+// is 10MB (D-07).
 func (b *Backend) writeFileViaExec(ctx context.Context, name, path, content string) error {
 	if len(content) > file.MaxFileBytes {
 		return fmt.Errorf("content exceeds the %d MB file cap (D-07)", file.MaxFileBytes/(1024*1024))
@@ -929,10 +935,45 @@ func (b *Backend) writeFileViaExec(ctx context.Context, name, path, content stri
 	b64 := base64.StdEncoding.EncodeToString(file.Normalize(content))
 	dir := filepath.ToSlash(filepath.Dir(path))
 	tmp := path + ".tmp-write"
-	cmd := fmt.Sprintf("mkdir -p %s && echo %s | base64 -d > %s && mv %s %s",
-		shellQuote(dir), shellQuote(b64), shellQuote(tmp), shellQuote(tmp), shellQuote(path))
-	if _, err := b.execSimple(ctx, name, cmd); err != nil {
+	cmd := fmt.Sprintf("mkdir -p %s && base64 -d > %s && mv %s %s",
+		shellQuote(dir), shellQuote(tmp), shellQuote(tmp), shellQuote(path))
+	execCfg := container.ExecOptions{
+		Cmd:          []string{"/bin/sh", "-c", cmd},
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		WorkingDir:   WorkdirInContainer,
+	}
+	attach, err := b.cli.ContainerExecCreate(ctx, name, execCfg)
+	if err != nil {
 		return fmt.Errorf("exec write %q: %w", path, err)
+	}
+	resp, err := b.cli.ContainerExecAttach(ctx, attach.ID, container.ExecAttachOptions{})
+	if err != nil {
+		return fmt.Errorf("exec write %q: %w", path, err)
+	}
+	defer resp.Close()
+	// feed stdin in a goroutine while draining output — a big payload fills
+	// the socket buffer and would deadlock if the reader weren't running
+	werr := make(chan error, 1)
+	go func() {
+		if _, e := io.WriteString(resp.Conn, b64); e != nil {
+			werr <- e
+			return
+		}
+		werr <- resp.CloseWrite()
+	}()
+	var out bytes.Buffer
+	_, _ = stdcopy.StdCopy(&out, &out, resp.Reader)
+	if e := <-werr; e != nil {
+		return fmt.Errorf("exec write %q: stdin: %w", path, e)
+	}
+	insp, err := b.cli.ContainerExecInspect(ctx, attach.ID)
+	if err != nil {
+		return fmt.Errorf("exec write %q: %w", path, err)
+	}
+	if insp.ExitCode != 0 {
+		return fmt.Errorf("exec write %q: exit %d %s", path, insp.ExitCode, strings.TrimSpace(out.String()))
 	}
 	return nil
 }

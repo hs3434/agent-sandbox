@@ -194,6 +194,32 @@ func TestFileOperations(t *testing.T) {
 // TestFileSearchExec exercises the exec-based docker-axis search: portable
 // find/grep/stat flags only (busybox:latest here), skip-dir pruning, file
 // glob filtering, and the files-mode mtime listing.
+func TestLargeFileWriteRead(t *testing.T) {
+	// scale regression (2026-12-25): writeFileViaExec used to embed the
+	// base64 payload as a sh -c argv — hits MAX_ARG_STRLEN (128KB) at
+	// ~96KB content, exit 255, while the contract cap is 10MB (D-07).
+	// Stdin streaming must carry a 1MB file end-to-end.
+	b := newBackend(t)
+	ctx := context.Background()
+	meta, _ := b.Create(ctx, "t-bigfile-1", spec("t-bigfile-1"))
+	defer b.Remove(ctx, meta.ID, true)
+	var sb strings.Builder
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&sb, "line-%06d %s\n", i, strings.Repeat("x", 30))
+	}
+	big := sb.String() // ~860KB
+	if err := b.WriteFile(ctx, meta.ID, "/workspace/big.txt", big); err != nil {
+		t.Fatalf("WriteFile big: %v", err)
+	}
+	got, err := b.ReadFile(ctx, meta.ID, "/workspace/big.txt")
+	if err != nil {
+		t.Fatalf("ReadFile big: %v", err)
+	}
+	if got != big {
+		t.Fatalf("roundtrip mismatch: got %d bytes want %d", len(got), len(big))
+	}
+}
+
 func TestFileSearchExec(t *testing.T) {
 	b := newBackend(t)
 	ctx := context.Background()
