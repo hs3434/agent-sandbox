@@ -2063,7 +2063,16 @@ dead），持续两个月才被全项目审计暴露。纪律：
   （直接路径 drop(why) 保持无条件——它们失败在当下）。回归测试
   §15.1 正反配对：当前连接 drop 必须拆除状态+触发 channelDown
   （正臂）；陈旧连接 drop 必须新连接原封不动+钩子沉默（反臂，
-  500ms 窗口覆盖异步 dispatcher）。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  500ms 窗口覆盖异步 dispatcher）。⑩ **v0.3.1 生产轮 F5 复发真凶 =
+  词表漂移**：backgroundReconcilePass 的守卫查 `CompanionState() ==
+  "connected"`，而真实词表是 active|stale|down|parked|absent——healthy
+  active 机器匹配不上，每 2 分钟被本 pass 把 running 行翻 offline
+  （boot+2min 的 rows_offline "(events bridge down)" 就是它，两次 F5
+  失败的同一根因）。修：守卫改词表 active/stale 跳过（stale=old proto
+  仍在应答）；补 §15.1 正反测试（active/stale 行保持 running；down 行
+  必须翻 offline）。另：CI 自动测试"总是失败"实锤为
+  TestMachineIdleSweepGuardsAndParks 的 100ms TTL 墙钟竞态（慢 runner
+  上 m1 中途过期被扫）：改小时级窗口（ttl=1h, stale=-2h）。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249
