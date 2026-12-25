@@ -2085,7 +2085,14 @@ dead），持续两个月才被全项目审计暴露。纪律：
   ExecAsync 先落行（PGID=0），fork+SetPGID 随后；reaper tick 落进缝里
   时 `pidAlive(0)=false` 把刚预留的行判死（进程其实随后正常 spawn）。
   修：reaper 候选过滤跳过 PGID<=1（未 fork 的预留行不可探测）；回归
-  测试 §15.1 正反配对（PGID 0 行存活 tick；真实死 pgid 仍被判决）。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  测试 §15.1 正反配对（PGID 0 行存活 tick；真实死 pgid 仍被判决）。⑬ **测试闸门收敛**（操作人指出"每轮都能测出新问题"）——根因：
+  每轮测试是修复锚定的子集 + 一次性 /tmp 脚本，无版本化全表面闸门；
+  状态词表为裸字符串、消费方手写比较，漂移无编译期约束；单测只断言
+  返回面不变量（超时返回 timeout，不查容器存活）。收敛：① 两套 e2e
+  套件收进仓库 tests/e2e/（full_feature 59 项 + fault_replay 20 项），
+  发布前必须对候选构建与发布镜像复跑；② CompanionState 词表改共享
+  常量 orchestrator.CompanionState*（生产/消费同源，漂移变编译错误）
+  + 五态全量正反测试；③ 纪律：每修一个 bug 先补同面正反单测再发布。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249

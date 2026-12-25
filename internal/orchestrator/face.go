@@ -945,7 +945,7 @@ const (
 // machineMode resolves the current mode enum for a machine (T2).
 func (o *Orchestrator) machineMode(name string) MachineMode {
 	if mc := o.backendFor(name); mc != nil {
-		if c, ok := mc.(interface{ CompanionState() string }); ok && c.CompanionState() == "active" {
+		if c, ok := mc.(interface{ CompanionState() string }); ok && c.CompanionState() == CompanionStateActive {
 			return ModeCompanion
 		}
 	}

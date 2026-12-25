@@ -69,7 +69,7 @@ func (m *remoteMachine) UnparkConnect(ctx context.Context) (string, error) {
 		return m.be.State(m.name), err
 	}
 	st := "connected"
-	if m.cc != nil && m.CompanionState() == "active" {
+	if m.cc != nil && m.CompanionState() == orchestrator.CompanionStateActive {
 		st = "companion-active"
 	}
 	return st, nil
@@ -261,10 +261,10 @@ func (m *remoteMachine) CompanionWorkdir() string {
 // actually protects idle machines from probe storms, not the probe gate.
 func (m *remoteMachine) CompanionState() string {
 	if m.cc == nil {
-		return "absent"
+		return orchestrator.CompanionStateAbsent
 	}
 	if m.cc.Parked() {
-		return "parked"
+		return orchestrator.CompanionStateParked
 	}
 	m.stateMu.Lock()
 	if time.Since(m.stateAt) < 5*time.Second && m.cachedState != "" {
@@ -276,13 +276,13 @@ func (m *remoteMachine) CompanionState() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	res, err := m.cc.Call(ctx, "ping", nil)
-	st := "down"
+	st := orchestrator.CompanionStateDown
 	if err == nil && res["ok"] == true {
-		st = "active"
+		st = orchestrator.CompanionStateActive
 		// version honesty (task e2994cbd): a live server on an old proto is
 		// "stale" — the deployer's swap signal, not a healthy active.
 		if v, _ := res["proto_version"].(string); v != "" && v != companion.ProtoVersion {
-			st = "stale"
+			st = orchestrator.CompanionStateStale
 		}
 	}
 	m.stateMu.Lock()
@@ -337,7 +337,7 @@ func (m *remoteMachine) nextIntent() int64 {
 // (D-06 both axes, same recovery contract).
 func (m *remoteMachine) ExecAsync(ctx context.Context, id resource.ResourceID, cmd string) (*container.Handle, error) {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
-	if m.cc == nil || m.CompanionState() != "active" {
+	if m.cc == nil || m.CompanionState() != orchestrator.CompanionStateActive {
 		// unattended lazy fallback (task e2994cbd, D-42): the companion is
 		// absent/stale on an opted-IN machine — deploy on demand, then let
 		// the fresh server take this exec. Opted-out machines keep the
@@ -489,7 +489,7 @@ func (m *remoteMachine) Exec(ctx context.Context, id resource.ResourceID, cmd st
 // op never falls back silently; here the fallback IS the declared tier).
 func (m *remoteMachine) ReadFile(ctx context.Context, id resource.ResourceID, path string) (string, error) {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
-	if m.cc != nil && m.CompanionState() == "active" {
+	if m.cc != nil && m.CompanionState() == orchestrator.CompanionStateActive {
 		txt, _, err := m.cc.FileReadViaProtocol(ctx, path)
 		if err == nil {
 			return txt, nil
@@ -509,7 +509,7 @@ func (m *remoteMachine) ReadFile(ctx context.Context, id resource.ResourceID, pa
 
 func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, path, content string) error {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
-	if m.cc != nil && m.CompanionState() == "active" {
+	if m.cc != nil && m.CompanionState() == orchestrator.CompanionStateActive {
 		if _, err := m.cc.FileWriteViaProtocol(ctx, path, content); err == nil {
 			return nil
 		} else if !remote.IsTransportErr(err) {
@@ -527,7 +527,7 @@ func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, p
 // to rg/grep on the target anymore.
 func (m *remoteMachine) BuiltinSearch(ctx context.Context, _ resource.ResourceID, root, pattern, fileGlob string, limit int) (string, string, error) {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
-	if m.cc == nil || m.CompanionState() != "active" {
+	if m.cc == nil || m.CompanionState() != orchestrator.CompanionStateActive {
 		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
 	}
 	ctx2, cancel := context.WithTimeout(ctx, 300*time.Second) // D-27 ceiling (server clamps too)
@@ -540,7 +540,7 @@ func (m *remoteMachine) BuiltinSearch(ctx context.Context, _ resource.ResourceID
 // BuiltinListFiles is the files-mode twin over the companion RPC.
 func (m *remoteMachine) BuiltinListFiles(ctx context.Context, id resource.ResourceID, root, fileGlob string, limit int) (string, string, error) {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
-	if m.cc == nil || m.CompanionState() != "active" {
+	if m.cc == nil || m.CompanionState() != orchestrator.CompanionStateActive {
 		return "", "", fmt.Errorf("machine %q: builtin search needs an active companion (the engine lives in the server binary)", m.name)
 	}
 	ctx2, cancel := context.WithTimeout(ctx, 300*time.Second)

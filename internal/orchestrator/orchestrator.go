@@ -750,7 +750,7 @@ func (o *Orchestrator) backgroundReconcilePass() {
 		// active/stale = bridge alive, truth pushes (stale only means the
 		// handler is in for a deployer swap; the channel still answers).
 		switch st := cs.CompanionState(); st {
-		case "parked", "active", "stale":
+		case CompanionStateParked, CompanionStateActive, CompanionStateStale:
 			continue
 		}
 		// bridge down/disconnected/reconnecting: running rows unreadable
