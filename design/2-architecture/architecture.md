@@ -17,7 +17,7 @@
 单进程 MCP server（sandboxd）= 控制面 + 编排层 + 数据面路由。分层（I7，TCP/IP 式逻辑分层）：
 
 ```
-MCP 工具层（17 工具，Agent 唯一可见面）
+MCP 工具层（21 工具 / 7 族，Agent 唯一可见面）
     ↓ 只依赖编排契约
 编排层（生命周期状态机 + 并发仲裁 + 注册表 + 记忆 + 感知聚合）
     ↓ 只依赖数据面契约
@@ -36,12 +36,14 @@ MCP 工具层（17 工具，Agent 唯一可见面）
 | `pkg/backend` | Backend 接口 + Registry + ErrUnsupported | 数据面契约 + capability 门 | ✅ m1 |
 | `pkg/audit` | Event/Sink/Bus/Query | 审计真相流（治理层） | ✅ m2 |
 | `pkg/store` | Store（resources/handles 两表） | name 键控注册表 + 句柄账本持久化 | ✅ m2 |
-| `pkg/snapshot` | 契约骨架 | P1 workdir 快照轴 | 骨架已置 |
-| `pkg/policy` | 契约骨架 | P2 策略 | 骨架已置 |
+| `pkg/companion` | 伴生服务器 supervisor | 远端进程表 / 捕获 / 幂等 / 协议 RPC | ✅ |
+| `pkg/protocol` | 伴生协议编解码 | JSON lines + 握手 + 32MB 帧 | ✅ |
+| `pkg/file` | 文件语义库 | 归一化 / 原子写 / 敏感路径 / 二进制判定 | ✅ |
+| `pkg/shell` | 会话引擎 | marker 分帧 / 方言 / 内置搜索引擎 | ✅ |
 | `pkg/container`（m3a 新） | Backend 实现（docker） | container 一生 + exec 双模式 + file + build | **m3a** |
 | `pkg/remote`（m3b 新） | Backend 实现（ssh 瘦模式） | ControlMaster 自愈 + SFTP + 编码层 | m3b |
 | `internal/orchestrator`（m3a 新） | 编排服务（create/reconcile/自愈） | 组合状态机+锁+store+backend | **m3a** |
-| `internal/mcpserver`（m4 新） | MCP 工具面装配 | 17 工具 → 编排调用 | m4 |
+| `internal/mcpserver`（m4 新） | MCP 工具面装配 | 21 工具 → 编排调用 | m4 |
 | `cmd/sandboxd` | main | 唯一组合根（I3） | m4 收口 |
 
 ## 3. 七不变量合规（I1–I7）
@@ -67,7 +69,7 @@ MCP 工具层（17 工具，Agent 唯一可见面）
 |---|---|---|
 | NFR-1 自愈 p95<5s | 镜像缓存命中路径：无快照流程，create 直达 | orchestrator+container |
 | NFR-2 自愈 >99% | 失败重试一次 → error 态兜底，workdir 结构性不可销毁 | orchestrator |
-| NFR-3 放行 100% | 命令策略 P0 默认空 | policy 骨架 |
+| NFR-3 放行 100% | 无命令拦截（默认放行；规则面 P1 预留） | 工具面（结构性） |
 | NFR-4 update=0 | 无 update 工具/接口；改镜像=同名重建 | 工具面+契约 |
 | NFR-5 明文=0 | audit sink 指纹化（已实现） | pkg/audit |
 | NFR-6 credential_read=0 | 工具面无此工具（结构性） | m4 面审计 |
@@ -94,11 +96,16 @@ MCP 工具层（17 工具，Agent 唯一可见面）
 | backend 契约 | `pkg/backend/` | ✅ |
 | 审计 | `pkg/audit/` | ✅ |
 | store | `pkg/store/` | ✅ |
-| docker backend | `pkg/container/` | m3a |
-| ssh backend | `pkg/remote/` | m3b |
-| 编排 | `internal/orchestrator/` | m3a |
-| MCP server | `internal/mcpserver/` | m4 |
-| 组合根 | `cmd/sandboxd/` | m4 |
+| docker backend | `pkg/container/` | ✅ |
+| ssh backend | `pkg/remote/` | ✅ |
+| 伴生服务器 | `pkg/companion/` + `cmd/sandboxd-server/` | ✅ |
+| 伴生协议 | `pkg/protocol/` | ✅ |
+| 文件语义库 | `pkg/file/` | ✅ |
+| 会话引擎 | `pkg/shell/` | ✅ |
+| 部署管线 | `internal/deploy/` | ✅ |
+| 编排 | `internal/orchestrator/` | ✅ |
+| MCP server | `internal/mcpserver/` | ✅ |
+| 组合根 | `cmd/sandboxd/` | ✅ |
 
 ## 7. Verification Matrix
 

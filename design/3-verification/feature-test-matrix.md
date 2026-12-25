@@ -1,6 +1,7 @@
 # Feature-Test Matrix — agent-sandbox P0
 
 > 规则: 每场景/NFR 一行；coverage 格填测试名或 `MANUAL: 理由`；级别 U=契约测试 P=管道集成。
+> 注: 表中 `e2e/*.py` 为历史会话脚本（未入库，已不可运行）；当前版本化 e2e 闸门 = `tests/e2e/{full_feature,fault_replay,fuzz_explore}.py`（README 有说明）。
 > NFR 行数必须 = 需求 NFR 数（闭环）。随实现逐格填充——空格 = 未验证，不是不存在。
 
 ## 场景矩阵
@@ -25,14 +26,14 @@
 |---|---|---|---|---|
 | NFR-1 自愈延迟 | <5s | U | TestSelfHealSameNameRecreate（fake 路径逻辑验证；真实镜像缓存计时随 m4 基准） | ✅ 逻辑 |
 | NFR-2 自愈 >99% | >99% | U | TestCreateFailureMarksError（重试一次→无僵尸记录） | ✅ 逻辑 |
-| NFR-3 放行率 100% | =100% | U | policy P0 默认空（规则面 P1，结构存在） | ✅ 结构 |
-| NFR-4 update 接口 =0 | =0 | U | mcpserver_test.TestToolFaceComplete（17 工具枚举断言，无 update 面） | ✅ |
+| NFR-3 放行率 100% | =100% | U | 无命令拦截面（默认放行；规则面 P1 预留；pkg/policy 已按 AD-004 删除） | ✅ 结构 |
+| NFR-4 update 接口 =0 | =0 | U | mcpserver_test.TestToolFaceComplete（21 工具枚举断言，无 update 面） | ✅ |
 | NFR-5 明文密钥 =0 | =0 | U | sqlite 测试（已绿） | ✅ |
 | NFR-6 credential_read =0 | =0 | U | mcpserver_test.TestFaceAuditNFR4And6（面枚举无 credential_read） | ✅ |
 | NFR-7 回溯率 100% | =100% | U | query 覆盖测试（已绿） | ✅ |
 | NFR-8 无饥饿 | P2 | — | MANUAL: 随配额执行器 | P2 |
 | NFR-9 冷启动 p95<10s | <10s | P | TestCreateAndRemove 实测 1.7s（含拉镜像则另计） | ✅ |
-| NFR-10 exec p95<500ms | <500ms | P | e2e 冒烟实测 exec 69~102ms（docker exec 直连路径，e2e/smoke.py） | ✅ 实测 |
+| NFR-10 exec p95<500ms | <500ms | P | e2e 冒烟实测 exec 69~102ms（docker exec 直连路径；tests/e2e/full_feature.py 内含 exec 检查） | ✅ 实测 |
 
 ## 追加场景（m3b ssh 瘦模式 + m4 工具面）
 
@@ -44,7 +45,7 @@
 | 15 | ssh 连接自愈（僵尸往返探测） | P | remote_test.TestConnectionSelfHealing（nonce 往返挂死→强拆重建） | ✅ |
 | 16 | ssh 会话上限 | U | remote_test.TestSessionCap（per-machine 上限 4） | ✅ |
 | 17 | ssh 诚实能力面 | U | remote_test.TestHonestCapabilities（瘦模式面不越权宣称） | ✅ |
-| 18 | MCP 面完整性 | U | mcpserver_test.TestToolFaceComplete（17 工具 = 5 族齐全） | ✅ |
+| 18 | MCP 面完整性 | U | mcpserver_test.TestToolFaceComplete（21 工具 = 7 族齐全） | ✅ |
 | 19 | 面审计（NFR-4/6） | U | mcpserver_test.TestFaceAuditNFR4And6 | ✅ |
 | 20 | 捎带事件游标（每事件一次） | U | mcpserver_test.TestPiggybackDeliversEachEventOnce | ✅ |
 | 21 | 记忆单文档往返 | U | mcpserver_test.TestStateDocRoundtrip | ✅ |
@@ -55,7 +56,7 @@
 | 27 | status 结构分层 + 网络地址 | U | orchestrator_test.TestStatusShapeAndContent（集合=按名 map，default=指针，env 行带 network{ip,dns}） | ✅ |
 | 28 | ssh machine 真实状态 + 端点地址 | P | e2e：loop=connected / deadbox=disconnected，address=host:port（状态不写死） | ✅ |
 | 29 | 浅查/深查分工 | U | orchestrator_test.TestStatusShapeAndContent（status 无 backend/created/id）+ TestInspectIsTheDeepView（inspect 出处齐全） | ✅ |
-| 24 | 端到端 stdio 链路 | P | e2e/smoke.py（17 工具 + create→exec→file×3→status→remove） | ✅ |
+| 24 | 端到端 stdio 链路 | P | tests/e2e/full_feature.py（21 工具全表面；旧会话脚本 e2e/smoke.py 为历史参考） | ✅ |
 
 ## 追加场景（v3.30 持久会话 + 搜索引擎化）
 

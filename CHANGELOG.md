@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-25
+
+- Fix backgroundReconcilePass vocabulary: CompanionState answers active|stale|down|parked|absent (no "connected") — healthy active machines no longer had running rows frozen offline on the 2-min tick; shared constants (orchestrator.CompanionState*) prevent drift at compile time.
+- Identity-guarded drops: a stale conn's EOF after Park+redial no longer nils the fresh conn or fires channelDown (rows of a reconnected machine stayed frozen).
+- Timeout kill never targets pid 0: ContainerExecInspect can report Pid=0 while the exec starts; pkill -P 0 / kill 0 TERM'd the container body's PID 1 and stopped the whole container.
+- Reaper skips reserved rows (PGID<=1): the spawn-instant-death race (forensics line lifetime_ms=4, pgid=0) — a tick between ExecAsync reservation and SetPGID judged the fresh row exit_unknown.
+- Companion death hooks wired at construction + HotAdd: after a daemon restart a pre-existing companion row's death push had no subscriber (row stayed running forever).
+- file_write streams content via exec stdin: the old sh -c base64 argv hit the 128KB MAX_ARG_STRLEN at ~96KB content (10MB D-07 contract now holds); 860KB roundtrip test.
+- events cursor echoes after_seq when caught up (was 0 → next call meant TAIL, rewinding the window).
+- shell_new populates SessionInfo.Created (RFC3339).
+- Versioned e2e gates in tests/e2e/ (full_feature 59, fault_replay 20, fuzz_explore randomized invariant explorer); CI deflake of TestMachineIdleSweepGuardsAndParks (hour-scale TTL windows).
+- Deploy: ProtoVersion bumped to 1.2.0 (D-46 wrapper accounting: `exit` inside user cmd no longer kills the wrapper — exit codes faithful; companion forensics bundle logged on exit_unknown).
+
+## [v0.3.0] - 2026-12-24
+
+- Process-truth hardening: ledger-anchored death-watch reaper is the sole docker-axis truth; launch-exec pull probes removed (false-death oracles); early-verdict terminal rows with terminal stickiness; offline resting state (read-never-wakes, once-notice async_list default live-only, terminal window cap).
+- Deploy pipeline budgets: masterUp hard kill, 5min DeployBudget ceiling, bounded singleflight join, dial backoff, 15s ping ceiling (wedged-transport incident).
+- pkg/snapshot + pkg/policy deleted (zero consumers, AD-004); Python-era repo/audit-backup retired.
+
 - §13.1 dual-path wiring fix — `work_home` (daemon-local view) and `work_home_host` (docker-host view) are no longer conflated. Before: `main.go` passed `HostWorkHome()` into `container.Options.WorkHome` and `orchestrator.Deps.WorkHome`, so on the containerized deployment every daemon-side os.* (workdir mkdir, purge RemoveAll, .outputs capture read/write, revive probe, capture sweep) landed in the daemon container's own overlay — purge never reached the host workdir (observed live in the post-release verification) and captures were lost on container recreate. Now: `container.Options` gains `HostWorkHome` (bind-mount source ONLY; defaults to `WorkHome` for bare metal), `orchestrator.Deps` gains `WorkHomeHost` (WorkdirFor display only — tool responses show the path an operator finds on the docker host), and `WorkHome` everywhere is `cfg.Storage.WorkHome`. Config format unchanged; pinned by `TestDualPathWorkHome` (distinct local/host views: mkdir→local, exec-write→host-visible, outputPath→local, purge→local) and `TestWorkdirForUsesHostView` [2026-12-21]
 
 - Retire the host-direct-write fast path (docker axis) — one engine, the container namespace is the only file truth: file_read/file_write/file_patch/file_search/container_build no longer translate /workspace to a daemon-side host path via hostPath; all file ops go through exec (base64 bridge, temp+mv, normalization) and build context is pulled from the target via CopyFromContainer (tar re-emitted at the context root by stripTarPrefix). Root cause of the bug caught on the live containerized deployment: the fast path wrote to the daemon's own overlay (written=true, durable=true while the target container saw nothing) and reads served shadow copies — containerized daemons (§13.1 dual-path) cannot resolve host work_home_host paths directly. Search now runs on the target (portable find/grep/stat flags verified on busybox and GNU). Deleted hostPath/underWorkspace/contextSize/tarDir. New test TestFileSearchExec exercises content+files modes, skip-dir pruning, and glob filtering; CI-green follow-ups: tar trailer in stripTarPrefix, container-absolute path resolution + pinned exec WorkingDir, and a rootful-docker cleanup fix in the search test (host-side pre-created subdirs) [2026-12-18]

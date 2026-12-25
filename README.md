@@ -29,19 +29,23 @@ AI 操作现实的支点（Go）：给 Agent 一个**身体**（执行环境）�
 ## 目录结构
 
 ```
-cmd/sandboxd/        # 组合根：配置装配 + orchestrator 适配 + MCP server
-internal/config/     # sandbox.yaml（machines[kind=docker|ssh] / work_home / 超时）
+cmd/sandboxd/        # 组合根：配置装配 + orchestrator 适配 + 热加载 + 无人值守部署
+cmd/sandboxd-server/ # 伴生服务器（远端进程/文件面）
+internal/config/     # sandbox.yaml（storage / docker / machines / limits 旋钮）
+internal/deploy/     # 伴生服务器部署管线（上传 / 校验 / 换代 / 预算）
 internal/orchestrator/  # 控制面门面：write-ahead 创建 / 对账 / 会话注册表 / 状态机
-internal/mcpserver/  # 19 工具 MCP 面（stdio），不 import orchestrator（adapter 缝）
+internal/mcpserver/  # 21 工具 / 7 族 MCP 面，不 import orchestrator（adapter 缝）
 pkg/resource/        # 资源模型：类型 / capability / 元数据 / 状态常量
 pkg/backend/         # 数据面契约：Backend 接口 + 注册表 + ErrUnsupported
 pkg/container/       # docker backend：生命周期 / 双模式 exec / 持久会话 / async reaper
-pkg/remote/          # ssh backend（瘦模式）：阻塞 exec / SFTP / 持久会话 / ControlMaster 自愈
-pkg/shell/           # 会话引擎：marker 分帧 / 方言（posix|powershell）/ 内置搜索引擎（伴生机 RPC + 宿主侧 walk）
+pkg/remote/          # ssh backend（瘦模式 + companion 客户端 + 部署传输）
+pkg/companion/       # 伴生服务器：supervisor 账本 / 捕获 / 幂等 / 协议 RPC
+pkg/protocol/        # 伴生协议编解码（JSON lines + 握手 + 32MB 帧）
+pkg/file/            # 文件语义库：归一化 / 原子写 / 敏感路径 / 二进制判定
+pkg/shell/           # 会话引擎：marker 分帧 / 方言（posix|powershell）/ 内置搜索引擎
 pkg/store/           # SQLite：注册表（name 键控）+ 状态文档 + 句柄账本
 pkg/audit/           # 审计：事件记录 + Sink 接口 + Bus（SQLite sink + 游标）
-pkg/snapshot/        # 快照子系统：注册表记录 / scope（env 轴先行，§7.0）
-pkg/policy/          # 策略资源：命令规则 + 默认放行决策（P1 扩展网络/配额）
+tests/e2e/           # 版本化 e2e 套件（full_feature / fault_replay / fuzz_explore）
 docs/design-spec-v3.md  # 参考架构（P0 施工基线，§14 开源核心/平台层边界）
 ```
 
@@ -52,8 +56,8 @@ docs/design-spec-v3.md  # 参考架构（P0 施工基线，§14 开源核心/平
 从 [Releases](https://github.com/hs3434/agent-sandbox/releases) 取对应平台的归档（`sandboxd` 单文件，内嵌双平台伴生服务器 + sha256 manifest，无外部依赖），解压后放到 PATH：
 
 ```bash
-tar xzf agent-sandbox_v0.2.0_linux_amd64.tar.gz && sudo mv sandboxd /usr/local/bin/
-sandboxd -version   # → sandboxd v0.2.0
+tar xzf agent-sandbox_v0.3.1_linux_amd64.tar.gz && sudo mv sandboxd /usr/local/bin/
+sandboxd -version   # → sandboxd v0.3.1
 ```
 
 Windows 同理（zip，GUI 子系统二进制，无控制台窗口）。
@@ -77,6 +81,16 @@ machines:                              # 可选：ssh 轴机器（docker 轴无�
     key: /home/me/.ssh/win_rsa         # 私钥路径（本机文件）
     os_type: windows                   # linux | windows
   # companion_auto_deploy: false      # 可选：显式退出无人值守伴生部署
+
+limits:                                # 可选：全部可配（下列为示例值；省略走契约默认）
+  exec_timeout_seconds: 90
+  capture_retention_hours: 24
+  audit_retention_days: 0              # 0 = 永保留（默认）
+  session_idle_seconds: 1800
+  machine_idle_seconds: 1800
+  control_persist_seconds: 1800
+  reaper_probe_ms: 2000
+  sweep_interval_seconds: 30
 ```
 
 ### 3. 启动
@@ -102,7 +116,7 @@ docker run -d --name sandboxd -p 8011:8011 \
   -v $PWD/ssh:/etc/sandboxd/ssh:ro \
   -v $PWD/work:/var/lib/sandboxd/work \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  ghcr.io/hs3434/agent-sandbox:v0.2.0 \
+  ghcr.io/hs3434/agent-sandbox:v0.3.1 \
   -config /etc/sandboxd/sandbox.yaml -http :8011 -auth /etc/sandboxd/tokens.txt
 ```
 
@@ -125,13 +139,13 @@ docker run -d --name sandboxd -p 8011:8011 \
 
 ### 客户端接入
 
-任何 MCP 客户端把 sandboxd 的 stdio/HTTP 端点配为一个 MCP server 即可——19 工具面（container/shell/file/sense/memory）在首次 `tools/list` 暴露，`status` 工具是部署体检的第一站（机器、伴生状态、句柄账本一屏看穿）。
+任何 MCP 客户端把 sandboxd 的 stdio/HTTP 端点配为一个 MCP server 即可——21 工具 / 7 族（container / shell / file / machine / async / sense / memory）在首次 `tools/list` 暴露，`status` 工具是部署体检的第一站（机器、伴生状态、句柄账本一屏看穿）。
 
 ## Roadmap
 
-- **P0 ✅**：资源模型 + 19 工具 MCP 面（container/shell/file/sense/memory 5 族，含 async_list/read/kill 句柄账本）+ docker×linux + ssh×linux/windows（瘦模式）+ 持久会话 + 对账自愈 + 句柄账本闭环
-- **P1**：伴生服务（远程 async/账本/断线五层）+ 策略资源化（网络边界）+ machine_connect（条件触发）+ 审计脱敏
-- **P2**：三层身份（tenant/task/session）+ metrics + vm/k8s backend 评估
+- **P0 ✅**：资源模型 + 21 工具 / 7 族 MCP 面（container / shell / file / machine / async / sense / memory；含 async 句柄账本与 machine_connect/disconnect）+ docker×linux + ssh×linux/windows（伴生服务全链：无人值守部署 / 远程 async / 捕获 / 断线感知 / 重连对账）+ 持久会话 + 对账自愈 + 审计
+- **P1**：伴生服务深化 + 策略资源化（网络边界；P0 现状 = 默认放行）
+- **P2**：三层身份（tenant/task/session）+ 快照轴 + metrics + vm/k8s backend 评估
 
 ## Build
 

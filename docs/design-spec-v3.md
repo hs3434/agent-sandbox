@@ -127,7 +127,7 @@ injected → active → recycled（任务结束）/ expired（超时兜底）
 
 **P0（21 个工具 / 7 族，全部有真实消费者；description 直接写全使用说明——工具面
 已薄到无需渐进发现，env 元工具出局 AD-023。machine 注册走 sandbox.yaml 配置声明
-（零专用工具，Python 版同构）；machine_connect/disconnect 为 P1 条件触发项，AD-026）**：
+（零专用工具，Python 版同构）；machine_connect/disconnect 随 AD-041 进 P0）**：
 
 **container 族（4）**——容器的一生（**docker backend 专属**，AD-027：ssh machine 上
 调用返回 ErrUnsupported——capability 未声明；名字以被操作物命名，backend 是实现细节）：
@@ -136,9 +136,18 @@ container_remove(id?, {purge?=false})              —— 移除（默认保留 
 container_build(tag, {dockerfile?})                —— 声明→标准镜像（见 §7.4）
 container_images()                                 —— 可用镜像清单（create/build 的选型依据）
 
-**shell 族（4）**：
+**shell 族（3）**：
 shell_exec(cmd, {shell_id?, machine?, timeout?=60, async?=false})   —— 双模式执行（见 §4.2）
 shell_new / shell_remove                           —— 会话管理（复用 cd/venv 状态用；shell_list 已被 status 的 shells 键吸收，D-34）
+
+**async 族（3）**——句柄账本观察 / 处置面：
+async_list({state?})                               —— 列出 async 产物（默认 live-only：running + 一次性通知；state:"all" 恢复终态窗口 50 + terminal_truncated）
+async_read(handle_id)                              —— 读一个句柄的捕获尾（64-hex docker / cp- companion / bld- 构建 / shell:<id> 会话伪行）
+async_kill(handle_id)                              —— 严格分派处置（docker TERM→KILL / companion job-tree / shell:* 拒用 shell_remove / bld-* 非进程拒绝 / already_dead 幂等 / not_found）
+
+**machine 族（2，AD-041）**：
+machine_connect(machine)                           —— 显式重连 / 预热（unpark + 重建传输）
+machine_disconnect(machine)                        —— 显式断开（busy 也可切；thin master exit / companion park）
 
 **file 族（4，探取型）**：
 file_read / file_write / file_patch / file_search  —— 结构化文件操作（原子写 + 编码归一化 + 敏感路径警告）
@@ -151,11 +160,9 @@ resource_inspect(id?)                              —— 单资源深查（缺�
 **memory 族（2）**：
 state_get() / state_put(doc)                       —— 记忆文档（单文档无键，见 §4.1）
 
-**P1**：machine_connect / machine_disconnect（**条件触发**——"任务中途接新机"场景
-真实出现才建，默认答案 = 配置声明 + 热加载；machine_list 不设——status 全景已含
-机器状态，AD-026）；伴生服务模式（替换 ssh 瘦模式）；lifecycle 睡眠动词
-（env_sleep/env_wake——随配额执行器回归，docker backend 专属语义，AD-026 移除记录）；
-commit 快照评估
+**P1**：lifecycle 睡眠动词（env_sleep/env_wake——随配额执行器回归，docker backend
+专属语义，AD-026 移除记录）；commit 快照评估（machine_connect/disconnect 已随
+AD-041 进 P0；伴生服务模式已落地，proto 1.2.0）
 **P2**：policy_set / policy_get / policy_versions（网络策略，随多租户治理）；
 snapshot_*（workdir 轴，随多 backend）；credential_inject / credential_recycle
 （无 read，见 §9）；metrics；vm/k8s backend
@@ -329,7 +336,7 @@ notification 能力，但**客户端支持度参差**（推了可能无人收）
 
 | 机制 | 语义 | 已验证先例 |
 |---|---|---|
-| `events(after_seq)` | audit 流窄化视图（身体相关事件：进程死亡/env 状态迁移/断线重连），`after_seq` 增量拉取 = 游标订阅，一次调用拿到"自上次以来发生了什么" | audit_query（已设计）+ sandbox-mcp `audit_query`（已上线） |
+| `events(after_seq)` | audit 流窄化视图（身体相关事件：进程死亡/env 状态迁移/断线重连），`after_seq` 增量拉取 = 游标订阅，一次调用拿到"自上次以来发生了什么"（省略/0 = TAIL：最新 200 条；追平无新事件时回显调用方 cursor、不前进——2026-12-25） | audit_query（已设计）+ sandbox-mcp `audit_query`（已上线） |
 
 - **不新增事件源**：events 读的就是 §6 审计流（P0 四类事件天然覆盖），只是给 Agent
   一个窄化的增量读通道——审计是治理真相，events 是身体的感官回放
@@ -887,7 +894,7 @@ docker:
 | P0-m2 ✅ | SQLite 审计 sink + 注册表（name 键控）+ 状态机（含并发仲裁锁）+ 句柄账本 | §3 §6 §13 |
 | P0-m3a ✅ | docker×linux backend：container_create(同名自愈)/shell_exec 双模式/file/container_build | §4 §7 §10 |
 | P0-m3b ✅ | ssh×linux + ssh×windows（瘦模式最小过渡：配置声明注册/阻塞 exec/file_*（SFTP）/编码层抄） | §4 §10.0 |
-| P0-m4 ✅ | sandbox.yaml 配置装配（双路径/DNS 网络）+ MCP server（17 工具） | §4 §13 |
+| P0-m4 ✅ | sandbox.yaml 配置装配（双路径/DNS 网络）+ MCP server（21 工具 / 7 族） | §4 §13 |
 
 P1：**伴生服务**（替换瘦模式——sandboxd-lite 二进制 + 断线五层 + async/账本在远程启用，
 §10.0——P1 第一个硬仗；覆盖 linux/windows/android 三 OS）+ machine_connect/disconnect
@@ -1197,7 +1204,8 @@ dead），持续两个月才被全项目审计暴露。纪律：
   三字段删除；③ §7.2 revert 分 P0 三步（镜像重建）/P1 五步（快照回滚）；④ §6 事件
   类型按阶段分组，file_op 并入 tool_call detail；⑤ §12 WebSocket 降评估项
 - 影响: P0 工具面 = 10 个左右，每个有消费者；快照子系统从"P0 收窄"变为"P0 不存在"；
-  P0-m1 已建的 pkg/snapshot 骨架保留（契约无害），实现随 P1
+  P0-m1 已建的 pkg/snapshot 骨架保留（契约无害），实现随 P1（后按 ㊽/AD-004 删除——
+  零消费者；快照轴整体留待 P2 真实消费者）
 - 日期: 2026-11-24
 
 ### AD-016: 远程伴生服务——协议对话取代隧道透传，断线从试错变感知（v3.14）
@@ -2106,7 +2114,15 @@ dead），持续两个月才被全项目审计暴露。纪律：
   即 exit 255，契约是 10MB），改走 exec stdin 流式；② **重启后
   companion 死亡钩子未接线**——只在 lazy spawn 路径接线，daemon 重启
   后既有 cp- 行的死亡推送无订阅者（行永 running），改 New() 对全部
-  命名后端 + HotAdd 接线。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  命名后端 + HotAdd 接线。⑯ **文档漂移核对轮**（2026-12-25）：README
+  目录树/工具数（19→21、7 族）、版本示例（v0.2.0→v0.3.1）、Roadmap、
+  sandbox.yaml limits 旋钮补全；CHANGELOG 补 v0.3.0 / v0.3.1 段（原
+  [Unreleased] 条目归 v0.3.0）；design/* 17 工具→21、删 phantom
+  pkg/snapshot+pkg/policy 行、加 companion/protocol/file/shell/deploy
+  模块、e2e 引用注明历史会话脚本并指向 tests/e2e/；companion-spec
+  windows wrapper 改 PowerShell（D-45）；本 spec §4 工具表补 async(3)
+  与 machine(2) 族、shell 族 (4)→(3)、P0-m4 17→21、§4.4 events TAIL/
+  回显语义。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249

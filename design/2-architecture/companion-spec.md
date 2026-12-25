@@ -241,9 +241,10 @@ why-not: implicit linux assumption — silent degradation on unsupported OS; com
 > (linux/amd64 + linux/arm64 remain; windows/arm64 + darwin stay thin).
 > Windows process model = **Job Objects** (kernel twin of the unix process
 > group: kill-tree, KILL_ON_JOB_CLOSE orphan guard, ActiveProcesses
-> liveness) + Git Bash `sh.exe` wrapper; missing shell answers typed
-> `unsupported_typed`. Platform split is 4 functions behind `go:build`
-> tags — one binary, one protocol (v3.14 promise). Windows bootstrap
+> liveness) + PowerShell wrapper (`powershell -NoProfile -Command`,
+> D-45; the early Git Bash `sh.exe` wrapper is retired); missing shell
+> answers typed `unsupported_typed`. Platform split is 4 functions behind
+> `go:build` tags — one binary, one protocol (v3.14 promise). Windows bootstrap
 > operator note: a daemon started inside an SSH session dies with that
 > session — launch session-detached (WMI `Win32_Process.Create` proven;
 > scheduled task is the production variant).

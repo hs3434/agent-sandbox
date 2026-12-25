@@ -8,7 +8,7 @@
 | 概念 | 定义 |
 |---|---|
 | 身体（exec_env） | 可存在、可操作、可自愈的执行环境（P0 = docker 容器 / ssh 机器） |
-| 手（capability） | 平台保证的操作原语（shell/files/snapshot），非软件清单 |
+| 手（capability） | 平台保证的操作原语（shell/files/build/async/machine），非软件清单 |
 | workdir 不变量 | `workdir = f(work_home, env_name)`——名字即地址，自愈机制基础 |
 | 自愈 | remove + 同名 create；workdir 不变量 + name 键控兑现 |
 | machine | sandbox.yaml 声明的执行目标（本机 docker / 远程 ssh 主机） |
@@ -16,7 +16,7 @@
 
 ## 角色（含机器 actor）
 
-- **Agent（机器 actor，主用户）**：经 MCP 17 工具操作身体
+- **Agent（机器 actor，主用户）**：经 MCP 21 工具（7 族）操作身体
 - **开发者（人）**：写 sandbox.yaml 声明 machine/配置；排查 error 态
 - **sandboxd（服务）**：控制面进程，对账/仲裁/审计
 
@@ -43,13 +43,13 @@
 ## Should（P0 尽力）/ Could / Won't（out of scope）
 
 - Should: image_list 选型清单；events 增量回放；status 全景含 machines
-- Could: ssh×windows 瘦模式（m3b）；sudo 管道注记（description 承载，零代码）
+- Could: sudo 管道注记（description 承载，零代码）
 - **Won't（P0 明确不做）**: 策略执行 / 快照 / 凭证子系统 / metrics / vm/k8s /
   share 共享目录 / admin god-mode / sleep-wake 工具 / write_stdin 三件套 / MCP 推送
 
 ## 约束（来源）
 
-- Go 1.24 + 纯 Go SQLite（无 CGO，来源：部署简单性，用户约束）
+- Go 1.26 + 纯 Go SQLite（无 CGO，来源：部署简单性，用户约束）
 - AGPL 开源核心；business/ 不入仓（来源：open-core 决策 AD-005）
 - MCP stdio/unix socket/HTTP（来源：协议生态）
 - 不做拦截式安全（来源：AD-001 能力释放哲学）
