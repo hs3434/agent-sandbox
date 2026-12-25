@@ -2072,7 +2072,14 @@ dead），持续两个月才被全项目审计暴露。纪律：
   仍在应答）；补 §15.1 正反测试（active/stale 行保持 running；down 行
   必须翻 offline）。另：CI 自动测试"总是失败"实锤为
   TestMachineIdleSweepGuardsAndParks 的 100ms TTL 墙钟竞态（慢 runner
-  上 m1 中途过期被扫）：改小时级窗口（ttl=1h, stale=-2h）。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  上 m1 中途过期被扫）：改小时级窗口（ttl=1h, stale=-2h）。⑪ **全功能生产测试抓到超时杀树误杀
+  PID 1 真 bug**：`shell_exec` 带 timeout_seconds 时，Exec 的扫尾命令
+  `pkill -P <execPid>; kill <execPid>` 遇到 ContainerExecInspect 在
+  exec 启动瞬间返回 Pid=0 的竞态——`pkill -P 0` 命中 PPID=0 的进程
+  （容器内是 PID 1）、`kill 0` 杀调用者进程组，载体 PID 1 的 trap
+  TERM→exit 0，**整个容器被停掉**（26 项连锁失败）。修：pid 延迟解析
+  （到期时重查一次）+ 非正 pid 永不执行 kill 命令；回归测试加"超时
+  杀后容器仍可 exec"正臂断言。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249
