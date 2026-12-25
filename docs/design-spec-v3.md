@@ -2097,7 +2097,16 @@ dead），持续两个月才被全项目审计暴露。纪律：
   tests/e2e/fuzz_explore.py（每轮新种子，随机 21 工具序列 + 不变量
   oracle，失败带 seed 可回放并收缩进固定回归）/ 单测。首轮即抓到
   events cursor 契约 bug：追平无新事件时 cursor 回 0（0=TAIL 语义 →
-  下次回退重拿最新窗口）；修：追平回显调用方 cursor + 回归测试。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  下次回退重拿最新窗口）；修：追平回显调用方 cursor + 回归测试。⑮ **多维度生产测试**（并发/对抗输入/规模/重启韧性/
+  companion进程被杀）：并发 OK（6 并行 exec、3 并行 spawn+kill、同名
+  create 竞态恰一个赢、并行写文件）；对抗输入 OK（路径穿越仅容器命名
+  空间、空 cmd/未知 machine/否 handle 均 typed error、limit 夹取、
+  灾难正则不挂、unicode roundtrip）。抓到两个真修：① **file_write
+  大文件失败**——base64 走 sh -c argv 撞 128KB MAX_ARG_STRLEN（~96KB
+  即 exit 255，契约是 10MB），改走 exec stdin 流式；② **重启后
+  companion 死亡钩子未接线**——只在 lazy spawn 路径接线，daemon 重启
+  后既有 cp- 行的死亡推送无订阅者（行永 running），改 New() 对全部
+  命名后端 + HotAdd 接线。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249
