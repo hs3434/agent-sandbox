@@ -1,10 +1,24 @@
 import subprocess, json, time, re
 import os
-URL = os.environ.get('SANDBOXD_URL', URL)
+URL = os.environ.get('SANDBOXD_URL', 'http://127.0.0.1:8011/mcp')
 tok = os.environ.get('SANDBOXD_TOKEN', '')
 if not tok:
     tok = open(os.environ.get('SANDBOXD_TOKEN_FILE', '/home/bio-24/agent-sandbox-deploy/tokens.txt')).readline().strip()
-sid = [l.split('=',1)[1].strip() for l in open('/tmp/opencode/sid.env') if l.startswith('SID=')][0]
+_sid = [None]
+def _init_session():
+    import re as _re
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                   "clientInfo": {"name": "fault-replay", "version": "1"}}})
+    out = subprocess.run(['curl', '-s', '-m', '30', '-X', 'POST', URL,
+        '-H', 'Authorization: Bearer ' + tok, '-H', 'Content-Type: application/json',
+        '-H', 'Accept: application/json, text/event-stream',
+        '-d', payload, '-D', '-'], capture_output=True, text=True).stdout
+    m = _re.search(r'(?i)mcp-session-id: (\S+)', out)
+    _sid[0] = m.group(1).strip() if m else None
+    return _sid[0] is not None
+assert _init_session(), 'mcp initialize failed'
+sid = _sid[0]
 _n=[2000]
 def call(name,args,to=120):
     _n[0]+=1

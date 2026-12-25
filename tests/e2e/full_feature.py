@@ -3,7 +3,7 @@
 import subprocess, json, time, sys
 
 import os
-URL = os.environ.get('SANDBOXD_URL', URL)
+URL = os.environ.get('SANDBOXD_URL', 'http://127.0.0.1:8011/mcp')
 TOK = os.environ.get('SANDBOXD_TOKEN', '')
 if not TOK:
     TOK = open(os.environ.get('SANDBOXD_TOKEN_FILE', '/home/bio-24/agent-sandbox-deploy/tokens.txt')).readline().strip()
