@@ -789,19 +789,45 @@ func IsTransportErr(err error) bool {
 
 // FileReadViaProtocol reads a file through the companion (T9 routing):
 // returns decoded text + the durable fact. Typed errors propagate so the
-// caller can fall back to thin explicitly (never silently).
+// caller can fall back to thin explicitly (never silently). Text-only
+// contract: image binaries are refused by the companion when allow_image
+// is absent.
 func (c *CompanionClient) FileReadViaProtocol(ctx context.Context, path string) (string, bool, error) {
-	res, err := c.Call(ctx, "file.read", map[string]any{"path": path})
+	raw, durable, err := c.fileReadRaw(ctx, path, false)
 	if err != nil {
 		return "", false, err
+	}
+	if file.IsBinary(raw) {
+		return "", false, file.ErrBinary
+	}
+	return string(file.DecodeText(raw)), durable, nil
+}
+
+// FileReadBytesViaProtocol is the image-aware companion read: asks the
+// companion to let recognized image signatures through (supported or
+// known-but-unsupported, so the tool can answer with advice); every other
+// binary remains a typed refusal. Transport errors let the caller fall back
+// to thin SFTP explicitly.
+func (c *CompanionClient) FileReadBytesViaProtocol(ctx context.Context, path string) ([]byte, bool, error) {
+	return c.fileReadRaw(ctx, path, true)
+}
+
+func (c *CompanionClient) fileReadRaw(ctx context.Context, path string, allowImage bool) ([]byte, bool, error) {
+	params := map[string]any{"path": path}
+	if allowImage {
+		params["allow_image"] = true
+	}
+	res, err := c.Call(ctx, "file.read", params)
+	if err != nil {
+		return nil, false, err
 	}
 	b64, _ := res["b64"].(string)
 	raw, derr := base64.StdEncoding.DecodeString(b64)
 	if derr != nil {
-		return "", false, fmt.Errorf("file.read: b64 decode: %w", derr)
+		return nil, false, fmt.Errorf("file.read: b64 decode: %w", derr)
 	}
 	durable, _ := res["durable"].(bool)
-	return string(file.DecodeText(raw)), durable, nil
+	return raw, durable, nil
 }
 
 // FileTailViaProtocol reads the last ≤maxBytes bytes of a capture file

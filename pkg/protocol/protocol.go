@@ -16,7 +16,7 @@ import (
 
 // ProtoVersion rides the handshake (D-02): mismatch (successfully parsed) is
 // the only reinstall trigger (D-15); corrupt handshakes degrade, never install.
-const ProtoVersion = "1.2.0"
+const ProtoVersion = "1.3.0"
 
 // maxLineTestHook lets conformance tests shrink the framing limit; production
 // code never touches it.

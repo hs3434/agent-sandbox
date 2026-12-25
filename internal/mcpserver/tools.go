@@ -334,16 +334,43 @@ func (s *Server) toolFileRead(ctx context.Context, args json.RawMessage) (any, e
 	if path == "" {
 		return nil, fmt.Errorf("path is required")
 	}
-	text, err := s.deps.Orch.FileRead(ctx, argStr(args, "machine"), path)
+	machine := argStr(args, "machine")
+	raw, err := s.deps.Orch.FileReadBytes(ctx, machine, path)
 	if err != nil {
 		return nil, err
 	}
+	durable := s.deps.Orch.PathDurable(machine, path)
+	if mime, ok := file.SniffImage(raw); ok {
+		max := s.deps.MediaMaxBytes
+		if max <= 0 {
+			max = file.DefaultMediaMaxBytes
+		}
+		if max > file.MaxFileBytes {
+			max = file.MaxFileBytes
+		}
+		if len(raw) > max {
+			return nil, fmt.Errorf("image %q is %d bytes, exceeds limits.media_max_bytes %d (default %d) — scale down or convert to a smaller PNG/JPEG, then file_read it", path, len(raw), max, file.DefaultMediaMaxBytes)
+		}
+		meta := map[string]any{
+			"path":    path,
+			"media":   map[string]any{"kind": "image", "mime_type": mime, "bytes": len(raw)},
+			"durable": durable,
+		}
+		return imageResult{meta: meta, mime: mime, data: raw}, nil
+	}
+	if mime, ok := file.SniffUnsupportedImage(raw); ok {
+		return nil, fmt.Errorf("%s: %w", path, file.ErrUnsupportedImage(mime))
+	}
+	if file.IsBinary(raw) {
+		return nil, file.ErrBinary
+	}
+	text := string(file.DecodeText(raw))
 	content, offset, limit, total, truncated, hint := readPage(text, argInt(args, "offset"), argInt(args, "limit"))
 	out := map[string]any{
 		"path": path, "content": content,
 		"offset": offset, "limit": limit,
 		"total_lines": total, "truncated": truncated,
-		"durable": s.deps.Orch.PathDurable(argStr(args, "machine"), path),
+		"durable": durable,
 	}
 	if hint != "" {
 		out["hint"] = hint

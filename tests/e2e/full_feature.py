@@ -162,6 +162,31 @@ def main():
     r = call('file_read', {'path': '/workspace/bin.dat', 'machine': 'fullff-pt'})
     check('file_read binary refused (D-08)', expect_err(r, 'binary'), (r.get('__err__') or '')[:60])
 
+    # image file_read: recognized PNG -> [text metadata, image block]; other image formats -> conversion advice
+    png_b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII='
+    call('shell_exec', {'cmd': 'echo %s | base64 -d > /workspace/pixel.png' % png_b64,
+                        'machine': 'fullff-pt', 'timeout_seconds': 20})
+    d = mcp_raw('tools/call', {'name': 'file_read', 'arguments': {
+        'path': '/workspace/pixel.png', 'machine': 'fullff-pt'}}, SID[0])
+    body = d.get('result') or {}
+    blocks = body.get('content') or []
+    try:
+        meta = json.loads(blocks[0]['text']) if blocks else {}
+    except Exception:
+        meta = {}
+    check('file_read image block',
+          len(blocks) == 2 and blocks[0].get('type') == 'text'
+          and blocks[1].get('type') == 'image' and blocks[1].get('mimeType') == 'image/png'
+          and blocks[1].get('data') == png_b64
+          and (meta.get('media') or {}).get('mime_type') == 'image/png'
+          and 'structuredContent' not in body,
+          'blocks=%s meta_media=%s' % ([b.get('type') for b in blocks], meta.get('media')))
+    bmp_b64 = 'Qk02AAAAAAAAADYAAAAoAAAA'
+    call('shell_exec', {'cmd': 'echo %s | base64 -d > /workspace/legacy.bmp' % bmp_b64,
+                        'machine': 'fullff-pt', 'timeout_seconds': 20})
+    r = call('file_read', {'path': '/workspace/legacy.bmp', 'machine': 'fullff-pt'})
+    check('file_read unsupported image → conversion advice', expect_err(r, 'image/bmp'), (r.get('__err__') or '')[:70])
+
     print('== section: resource_inspect ==', flush=True)
     r = call('resource_inspect', {'name': 'fullff-pt', 'tail': 5})
     check('resource_inspect', r.get('__err__') is None and r.get('id') and r.get('name') == 'fullff-pt'

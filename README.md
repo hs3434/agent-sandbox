@@ -41,7 +41,7 @@ pkg/container/       # docker backend：生命周期 / 双模式 exec / 持久�
 pkg/remote/          # ssh backend（瘦模式 + companion 客户端 + 部署传输）
 pkg/companion/       # 伴生服务器：supervisor 账本 / 捕获 / 幂等 / 协议 RPC
 pkg/protocol/        # 伴生协议编解码（JSON lines + 握手 + 32MB 帧）
-pkg/file/            # 文件语义库：归一化 / 原子写 / 敏感路径 / 二进制判定
+pkg/file/            # 文件语义库：归一化 / 原子写 / 敏感路径 / 二进制判定 / 图片嗅探
 pkg/shell/           # 会话引擎：marker 分帧 / 方言（posix|powershell）/ 内置搜索引擎
 pkg/store/           # SQLite：注册表（name 键控）+ 状态文档 + 句柄账本
 pkg/audit/           # 审计：事件记录 + Sink 接口 + Bus（SQLite sink + 游标）
@@ -91,6 +91,7 @@ limits:                                # 可选：全部可配（下列为示例
   control_persist_seconds: 1800
   reaper_probe_ms: 2000
   sweep_interval_seconds: 30
+  media_max_bytes: 8388608             # file_read 内联图片上限（默认 8MB）
 ```
 
 ### 3. 启动
@@ -139,7 +140,7 @@ docker run -d --name sandboxd -p 8011:8011 \
 
 ### 客户端接入
 
-任何 MCP 客户端把 sandboxd 的 stdio/HTTP 端点配为一个 MCP server 即可——21 工具 / 7 族（container / shell / file / machine / async / sense / memory）在首次 `tools/list` 暴露，`status` 工具是部署体检的第一站（机器、伴生状态、句柄账本一屏看穿）。
+任何 MCP 客户端把 sandboxd 的 stdio/HTTP 端点配为一个 MCP server 即可——21 工具 / 7 族（`file_read` 会把 PNG/JPEG/GIF/WebP 图片作为 MCP image 内容块返回，兼容多模态模型；其余二进制和暂不支持的图片格式仍拒绝）（container / shell / file / machine / async / sense / memory）在首次 `tools/list` 暴露，`status` 工具是部署体检的第一站（机器、伴生状态、句柄账本一屏看穿）。
 
 ## Roadmap
 

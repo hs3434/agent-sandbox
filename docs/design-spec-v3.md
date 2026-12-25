@@ -150,7 +150,7 @@ machine_connect(machine)                           —— 显式重连 / 预热�
 machine_disconnect(machine)                        —— 显式断开（busy 也可切；thin master exit / companion park）
 
 **file 族（4，探取型）**：
-file_read / file_write / file_patch / file_search  —— 结构化文件操作（原子写 + 编码归一化 + 敏感路径警告）
+file_read / file_write / file_patch / file_search  —— 结构化文件操作（原子写 + 编码归一化 + 敏感路径警告；file_read 对 PNG/JPEG/GIF/WebP 按魔数嗅探返回 MCP image 内容块 + 元数据文本块，其它已知图片格式给转换建议，其余二进制仍按 D-08 拒绝；上限 limits.media_max_bytes 默认 8MB）
 
 **sense 族（3，只读观察：全景/回放/单查）**：
 status()                                           —— 本体感觉快照（见 §4.3）
@@ -162,7 +162,7 @@ state_get() / state_put(doc)                       —— 记忆文档（单文�
 
 **P1**：lifecycle 睡眠动词（env_sleep/env_wake——随配额执行器回归，docker backend
 专属语义，AD-026 移除记录）；commit 快照评估（machine_connect/disconnect 已随
-AD-041 进 P0；伴生服务模式已落地，proto 1.2.0）
+AD-041 进 P0；伴生服务模式已落地，proto 1.3.0）
 **P2**：policy_set / policy_get / policy_versions（网络策略，随多租户治理）；
 snapshot_*（workdir 轴，随多 backend）；credential_inject / credential_recycle
 （无 read，见 §9）；metrics；vm/k8s backend
@@ -756,6 +756,7 @@ Agent 体验：从"不断尝试开新 powershell 试错"变为"status 瞥一眼 
 | `limits.machine_idle_seconds` | 1800 | 机器空闲断开窗口 |
 | `limits.control_persist_seconds` | 跟随 machine_idle | **ControlMaster 留守 ≥ 空闲窗口**——ssh 自己的定时器绝不抢先于平台的空闲裁定（裁定：idle sweep 是唯一合法的提前行刑人）；显式正值可钉死（弱机可短）；负值 Validate 拒绝；60s 下限 |
 | `limits.sweep_interval_seconds` | 30 | 生命周期心跳（会话 TTL / 机器空闲 / 长运行提醒三 pass 共用一个 goroutine 一套节拍）；刚到期对象的回收延迟 ≤ 一个间隔 |
+| `limits.media_max_bytes` | 8388608 | `file_read` 内联图片（MCP image 块）上限；超过按上限拒绝并提示缩放/转换；大于 10MB 文件契约上限时按 10MB 夹取 |
 
 **不当行为边界**：machine_disconnect 不杀远端伴生服务器进程（它是部署资产，
 生命周期归 deployer）；会话 TTL 不斩 busy 命令（超时归 shell_exec 的 timeout）；
@@ -2134,6 +2135,7 @@ dead），持续两个月才被全项目审计暴露。纪律：
   §15.1 反空转纪律、死包清除
   ⑳ **工作闸门语义澄清**（Q2）——R 锁全程持锁 = 清扫断开必然等在飞操作
   完成后才能断；"断开进行中的工作"不存在，竞争窗口由闸门内复核关闭
+- ⑰ **图片 file_read（v0.4.0，2026-12-25）**——只支持图片输入模型，音视频与模型输出图片入参暂缓。MCP 工具面接入标准 `ImageContent`：`file_read` 按魔数识别 PNG/JPEG/GIF/WebP，返回 `[事实 JSON 文本块, image 块]`，不填 `structuredContent`（避免 OpenCode/Codex/Claude Code 丢 content）；不设模型侧 opt-in 参数，是否调用由 Agent 决定、模型模态门控归运行时。BMP/TIFF/HEIC/HEIF/AVIF/ICO/PSD/JP2 等已知图片签名返回转换建议而非笼统 binary；音频/视频及其它二进制维持 D-08。D-07 10MB 文件上限不变，内联图片另受 `limits.media_max_bytes`（默认 8MB）约束。三传输同一语义：docker exec raw 读、companion `file.read allow_image=true`（协议 1.2.0→1.3.0）、thin SFTP raw 读；新增 `ReadFileBytes` 接口族，文本 `ReadFile` 保持拒绝一切二进制。e2e full_feature 59→61（图片块正臂 + 不支持图片格式建议臂）+ 单测正反。
 - 修订（2026-12-23 整体复审轮）: ㉓ **钩子异步有序分发**——复审抓到
   `fireDown` 同步调用的自死锁：`cc.Call` 传输错误路径在**调用者
   goroutine** 上触发 drop→channelDown，而调用者正持有该机器闸门的 R 锁

@@ -31,11 +31,12 @@ const StateDocMax = 64 * 1024
 // Deps wires the server to the control plane (composition root supplies
 // concrete implementations).
 type Deps struct {
-	Store      *store.Store
-	Audit      *audit.Bus
-	Tenant     string
-	DefaultEnv string           // follow-style default (status.default is the truth source)
-	Orch       OrchestratorFace // lifecycle/exec/file composition (nil = face-audit mode)
+	Store         *store.Store
+	Audit         *audit.Bus
+	Tenant        string
+	DefaultEnv    string           // follow-style default (status.default is the truth source)
+	Orch          OrchestratorFace // lifecycle/exec/file composition (nil = face-audit mode)
+	MediaMaxBytes int              // inline image cap (0 = pkg/file.DefaultMediaMaxBytes)
 }
 
 // Server holds the assembled tool face and its shared dependencies.
@@ -77,6 +78,9 @@ func (s *Server) build() {
 				if err != nil {
 					return nil, err
 				}
+				if mp, ok := out.(mediaContentProvider); ok {
+					return &mcp.CallToolResult{Content: mp.mcpContent()}, nil
+				}
 				b, err := json.Marshal(out)
 				if err != nil {
 					return nil, err
@@ -104,7 +108,7 @@ func (s *Server) build() {
 	add("machine_disconnect", "Disconnect a declared ssh machine NOW (works even while busy): thin master exits, companion channel parks; declared machines stay registered. Work ops reconnect transparently afterwards; machine_connect re-pins explicitly. Args: machine (required).")
 
 	// —— file family (foraging type: never switches the default) ——
-	add("file_read", "Read a text file (text only; binary refused). Line pagination: offset (1-indexed start, default 1), limit (max lines, default 500, max 2000) — returns content, offset, limit, total_lines, truncated, and a hint when more lines follow. Args: path (required), machine (optional), offset, limit.")
+	add("file_read", "Read a file. Text files return paginated content: offset (1-indexed start, default 1), limit (max lines, default 500, max 2000) — returns content, offset, limit, total_lines, truncated, and a hint when more lines follow. PNG/JPEG/GIF/WebP images are auto-detected by content and returned as an MCP image content block plus a JSON metadata text block (multimodal models see the image; text-only runtimes receive the metadata plus their unsupported-media notice); inline images are bounded by limits.media_max_bytes (default 8MB). Other image formats return conversion advice; audio, video and other binaries are refused (D-08). Args: path (required), machine (optional), offset, limit.")
 	add("file_write", "Write a file (atomic temp+rename; content normalized to UTF-8 LF no BOM; advisory warning on sensitive paths like /etc/shadow or .env). Args: path (required), content (required), machine (optional).")
 	add("file_patch", "Find-and-replace in a file (exact match; replace_all optional). Args: path, old_string, new_string, replace_all, machine.")
 	add("file_search", "Search file contents (substring/regex) or list files by glob under a directory. Args: pattern (required), path (dir), search_type content|files, machine.")

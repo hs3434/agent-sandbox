@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/hs3434/agent-sandbox/pkg/audit"
 	"github.com/hs3434/agent-sandbox/pkg/shell"
 )
@@ -196,6 +198,8 @@ type recordingOrch struct {
 	removed   []string
 	inspected []string
 	readText  string
+	readBytes []byte
+	readErr   error
 	calls     []string
 }
 
@@ -238,6 +242,15 @@ func (r *recordingOrch) AsyncKill(ctx context.Context, handleID string) (map[str
 }
 func (r *recordingOrch) FileRead(ctx context.Context, machine, path string) (string, error) {
 	return r.readText, nil
+}
+func (r *recordingOrch) FileReadBytes(ctx context.Context, machine, path string) ([]byte, error) {
+	if r.readErr != nil {
+		return nil, r.readErr
+	}
+	if r.readBytes != nil {
+		return r.readBytes, nil
+	}
+	return []byte(r.readText), nil
 }
 func (r *recordingOrch) FileWrite(ctx context.Context, machine, path, content string) error {
 	return nil
@@ -360,5 +373,80 @@ func TestFileReadPagination(t *testing.T) {
 	r = read("")
 	if r["content"] != "" || r["total_lines"] != 0 {
 		t.Fatalf("empty: %+v", r)
+	}
+}
+
+func TestFileReadImageContentBlocks(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	rec := &recordingOrch{readBytes: png}
+	srv := New(Deps{Orch: rec, DefaultEnv: "default-env"})
+	out, err := srv.callTool(t, "file_read", json.RawMessage(`{"path":"shot.png"}`))
+	if err != nil {
+		t.Fatalf("file_read png: %v", err)
+	}
+	mr, ok := out.(imageResult)
+	if !ok {
+		t.Fatalf("result type = %T, want imageResult", out)
+	}
+	if mr.meta["path"] != "shot.png" || mr.meta["durable"] != true {
+		t.Fatalf("meta missing path/durable: %+v", mr.meta)
+	}
+	minfo, _ := mr.meta["media"].(map[string]any)
+	if minfo["kind"] != "image" || minfo["mime_type"] != "image/png" || minfo["bytes"] != len(png) {
+		t.Fatalf("media meta = %+v", minfo)
+	}
+	blocks := mr.mcpContent()
+	if len(blocks) != 2 {
+		t.Fatalf("content blocks = %d, want 2", len(blocks))
+	}
+	txt, ok := blocks[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("block[0] type = %T, want *mcp.TextContent", blocks[0])
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(txt.Text), &parsed); err != nil || parsed["path"] != "shot.png" {
+		t.Fatalf("text block JSON = %q err=%v", txt.Text, err)
+	}
+	img, ok := blocks[1].(*mcp.ImageContent)
+	if !ok || img.MIMEType != "image/png" || string(img.Data) != string(png) {
+		t.Fatalf("block[1] = %#v, want image/png with original bytes", blocks[1])
+	}
+	// CallTool JSON seam carries metadata without duplicating the payload.
+	jb, err := json.Marshal(mr)
+	if err != nil || !strings.Contains(string(jb), `"mime_type":"image/png"`) || strings.Contains(string(jb), string(png)) {
+		t.Fatalf("imageResult JSON = %s err=%v", jb, err)
+	}
+}
+
+func TestFileReadImageErrorsAndLimits(t *testing.T) {
+	// known-but-unsupported image format returns conversion advice (not generic binary)
+	bmp := []byte{'B', 'M', 0x36, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 0x28, 0, 0, 0}
+	srv := New(Deps{Orch: &recordingOrch{readBytes: bmp}})
+	_, err := srv.callTool(t, "file_read", json.RawMessage(`{"path":"legacy.bmp"}`))
+	if err == nil || !strings.Contains(err.Error(), "image/bmp") || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("unsupported image err = %v, want image/bmp advice", err)
+	}
+
+	// image over the configured cap is refused with actionable advice
+	big := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, make([]byte, 64)...)
+	srv2 := New(Deps{Orch: &recordingOrch{readBytes: big}, MediaMaxBytes: 32})
+	_, err = srv2.callTool(t, "file_read", json.RawMessage(`{"path":"huge.png"}`))
+	if err == nil || !strings.Contains(err.Error(), "media_max_bytes") {
+		t.Fatalf("oversize image err = %v, want media_max_bytes refusal", err)
+	}
+
+	// audio/video/unknown binary stay D-08 refused
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"wav", []byte("RIFF\x24\x00\x00\x00WAVEfmt ")},
+		{"blob", []byte{0x00, 0x01, 0x02, 0x03}},
+	} {
+		srv3 := New(Deps{Orch: &recordingOrch{readBytes: tc.raw}})
+		_, err := srv3.callTool(t, "file_read", json.RawMessage(`{"path":"x"}`))
+		if err == nil || !strings.Contains(err.Error(), "binary") {
+			t.Fatalf("%s err = %v, want binary refusal", tc.name, err)
+		}
 	}
 }

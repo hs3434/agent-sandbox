@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Image `file_read` (v0.4.0 scope): PNG/JPEG/GIF/WebP are sniffed by magic bytes and returned as MCP image content blocks plus a JSON metadata text block (no structuredContent); agent decides by calling the tool, runtime handles modality gating. Other known image formats (BMP/TIFF/HEIC/HEIF/AVIF/ICO/PSD/JP2) return conversion advice; audio/video and other binaries stay refused (D-08). Raw `ReadFileBytes` across docker exec, companion (`file.read allow_image=true`, ProtoVersion 1.3.0), and thin SFTP; `limits.media_max_bytes` (default 8MB) bounds inline images; e2e full_feature 59→61.
+
 ## [v0.3.1] - 2026-12-25
 
 - Fix backgroundReconcilePass vocabulary: CompanionState answers active|stale|down|parked|absent (no "connected") — healthy active machines no longer had running rows frozen offline on the 2-min tick; shared constants (orchestrator.CompanionState*) prevent drift at compile time.

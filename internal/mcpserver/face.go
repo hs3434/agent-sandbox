@@ -24,6 +24,7 @@ type OrchestratorFace interface {
 	AsyncRead(handleID string) (map[string]any, error)
 	AsyncKill(ctx context.Context, handleID string) (map[string]any, error)
 	FileRead(ctx context.Context, machine, path string) (string, error)
+	FileReadBytes(ctx context.Context, machine, path string) ([]byte, error)
 	FileWrite(ctx context.Context, machine, path, content string) error
 	FilePatch(ctx context.Context, machine, path, oldS, newS string, all bool) (int, error)
 	FileSearch(ctx context.Context, p shell.SearchParams, machine string) (*shell.SearchResult, error)

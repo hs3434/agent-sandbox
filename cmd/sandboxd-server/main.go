@@ -509,7 +509,8 @@ if [ $__sb_code -gt 128 ]; then echo "sig:$((__sb_code-128))" > %s; else echo "$
 		resp.Result = map[string]any{"handle_id": h, "killed": true}
 	case "file.read":
 		path, _ := msg.Params["path"].(string)
-		b64, durable, err := companion.FileRead(path)
+		allowImage, _ := msg.Params["allow_image"].(bool)
+		b64, durable, err := companion.FileReadOpt(path, allowImage)
 		if err != nil {
 			resp.Error = &protocol.ProtoError{Code: "file_error", Message: err.Error()}
 			break

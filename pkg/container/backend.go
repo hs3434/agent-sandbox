@@ -888,29 +888,50 @@ func (b *Backend) Kill(ctx context.Context, id resource.ResourceID, pid int) err
 
 // ErrBinary is returned when file_read hits a binary file (D-08): honest
 // refusal with bounded advice — the agent has the shell escape hatch.
-var ErrBinary = fmt.Errorf("binary file: file_read is text-only (bound: single file < %s); use shell_exec with base64/tar for binary content", "10MB")
+// Image bytes take the raw ReadFileBytes path; text-only ReadFile still
+// refuses every binary.
+var ErrBinary = file.ErrBinary
 
 // ErrContainerStopped is returned when file ops target a stopped container
 // (D-22): explicit error, never a silent auto-start (start is the agent's
 // chosen action via shell_exec or container lifecycle).
 var ErrContainerStopped = fmt.Errorf("container_stopped: file operations need a running container; start it explicitly first")
 
-// readFileViaExec reads any container-namespace path through exec (D-10).
-// base64 is the binary-safe bridge; output decodes then normalizes.
-func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (string, error) {
+// readFileRawViaExec reads any container-namespace path through exec (D-10).
+// base64 is the binary-safe bridge; the size cap is checked inside the
+// container before base64 runs so an oversized file never crosses the exec
+// pipe (D-07).
+func (b *Backend) readFileRawViaExec(ctx context.Context, name, path string) ([]byte, error) {
 	path = containerAbsPath(path)
-	cmd := fmt.Sprintf("test -f %s || echo __NOFILE__; base64 %s 2>/dev/null | tr -d '\n'", shellQuote(path), shellQuote(path))
+	cmd := fmt.Sprintf("if [ ! -f %[1]s ]; then echo __NOFILE__; else s=$(wc -c < %[1]s); if [ \"$s\" -gt %[2]d ]; then echo __TOOBIG__:$s; else base64 %[1]s | tr -d '\n'; fi; fi",
+		shellQuote(path), file.MaxFileBytes)
 	out, err := b.execSimple(ctx, name, cmd)
 	if err != nil {
-		return "", fmt.Errorf("exec read %q: %w", path, err)
+		return nil, fmt.Errorf("exec read %q: %w", path, err)
 	}
 	out = strings.TrimSpace(out)
 	if strings.HasPrefix(out, "__NOFILE__") {
-		return "", fmt.Errorf("read %q: not a regular file", path)
+		return nil, fmt.Errorf("read %q: not a regular file", path)
+	}
+	if strings.HasPrefix(out, "__TOOBIG__:") {
+		return nil, fmt.Errorf("read %q: %s exceeds the %d MB file cap (D-07)", path, strings.TrimPrefix(out, "__TOOBIG__:"), file.MaxFileBytes/(1024*1024))
 	}
 	raw, err := base64.StdEncoding.DecodeString(out)
 	if err != nil {
-		return "", fmt.Errorf("read %q: decode: %w", path, err)
+		return nil, fmt.Errorf("read %q: decode: %w", path, err)
+	}
+	if len(raw) > file.MaxFileBytes {
+		return nil, fmt.Errorf("read %q: %d bytes exceeds the %d MB file cap (D-07)", path, len(raw), file.MaxFileBytes/(1024*1024))
+	}
+	return raw, nil
+}
+
+// readFileViaExec is the text-only wrapper retained for internal callers
+// (e.g. Dockerfile presence checks): binary refused, text normalized.
+func (b *Backend) readFileViaExec(ctx context.Context, name, path string) (string, error) {
+	raw, err := b.readFileRawViaExec(ctx, name, path)
+	if err != nil {
+		return "", err
 	}
 	if file.IsBinary(raw) {
 		return "", ErrBinary
@@ -1106,6 +1127,24 @@ func (b *Backend) ReadFile(ctx context.Context, id resource.ResourceID, path str
 		return "", err
 	}
 	return b.readFileViaExec(ctx, name, path)
+}
+
+// ReadFileBytes is the image-aware raw read used by file_read: text and
+// recognized image bytes (supported or known-but-unsupported, for the
+// tool's advice path) pass; any other binary still hits D-08.
+func (b *Backend) ReadFileBytes(ctx context.Context, id resource.ResourceID, path string) ([]byte, error) {
+	name := b.containerName(id)
+	if err := b.ensureRunning(ctx, name); err != nil {
+		return nil, err
+	}
+	raw, err := b.readFileRawViaExec(ctx, name, path)
+	if err != nil {
+		return nil, err
+	}
+	if file.IsBinary(raw) && !file.IsImage(raw) {
+		return nil, ErrBinary
+	}
+	return raw, nil
 }
 
 // WriteFile writes a file inside the container — the exec track only

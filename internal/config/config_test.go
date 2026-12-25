@@ -161,3 +161,18 @@ func TestValidateAuditRetentionNegative(t *testing.T) {
 		t.Fatal("negative audit_retention_days must be rejected")
 	}
 }
+
+func TestMediaMaxBytesConfig(t *testing.T) {
+	c := &Config{}
+	if got := c.ResolveMediaMaxBytes(); got != 8*1024*1024 {
+		t.Fatalf("ResolveMediaMaxBytes(default) = %d, want 8MB", got)
+	}
+	c.Limits.MediaMaxBytes = 12345
+	if got := c.ResolveMediaMaxBytes(); got != 12345 {
+		t.Fatalf("ResolveMediaMaxBytes(override) = %d, want 12345", got)
+	}
+	bad := &Config{Storage: Storage{WorkHome: "/srv/work_home"}, Limits: Limits{MediaMaxBytes: -1}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("negative media_max_bytes must be rejected")
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/hs3434/agent-sandbox/pkg/file"
 )
 
 // Storage is the sandboxd-side work_home view.
@@ -105,6 +107,10 @@ type Limits struct {
 	// 0 = default 30s; negative rejected at Validate. Recovery lag for a
 	// just-expired object is at most one interval.
 	SweepIntervalSeconds int `yaml:"sweep_interval_seconds,omitempty"`
+	// MediaMaxBytes bounds inline MCP image blocks returned by file_read.
+	// 0 = default 8MB; negative rejected at Validate; values above the 10MB
+	// file cap are clamped to that cap.
+	MediaMaxBytes int `yaml:"media_max_bytes,omitempty"`
 }
 
 // ResolveSweepInterval is the single-hit resolution (I6): user value or the
@@ -172,6 +178,15 @@ func (c *Config) ResolveReaperProbe() time.Duration {
 	return 2 * time.Second
 }
 
+// ResolveMediaMaxBytes is the single-hit resolution (I6): user value or
+// the 8MB contract default for inline MCP image blocks.
+func (c *Config) ResolveMediaMaxBytes() int {
+	if c.Limits.MediaMaxBytes > 0 {
+		return c.Limits.MediaMaxBytes
+	}
+	return file.DefaultMediaMaxBytes
+}
+
 // Config is the whole sandbox.yaml.
 type Config struct {
 	Storage  Storage           `yaml:"storage"`
@@ -232,6 +247,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.ReaperProbeMs < 0 {
 		return fmt.Errorf("limits.reaper_probe_ms: negative means death probes fire before the process exists — omit for the 2s default or set a positive interval")
+	}
+	if c.Limits.MediaMaxBytes < 0 {
+		return fmt.Errorf("limits.media_max_bytes: negative means every image is over budget — omit for the 8MB default or set a positive byte cap")
 	}
 	if c.Docker.Containerized && c.Docker.WorkHomeHost == "" {
 		return fmt.Errorf("containerized deployment requires docker.work_home_host " +

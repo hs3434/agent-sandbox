@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hs3434/agent-sandbox/pkg/file"
 )
 
 // FileLimits mirrors pkg/file's contract caps (declared here so the server
@@ -90,8 +92,17 @@ func resolveHomeRel(path string) string {
 
 // FileRead loads a whole file, enforces the cap, sniffs binary, decodes
 // text (the four-tier normalize ladder lives in pkg/file; over the wire we
-// return base64 so encoding survives the transport).
+// return base64 so encoding survives the transport). Text-only contract:
+// binaries (including images) are refused.
 func FileRead(path string) (b64 string, durable bool, err error) {
+	return FileReadOpt(path, false)
+}
+
+// FileReadOpt is the image-aware read: with allowImage a recognized image
+// signature (supported or known-but-unsupported, so the tool can answer with
+// conversion advice) is returned as base64 bytes; every other binary still
+// hits D-08. Text-only callers keep allowImage false.
+func FileReadOpt(path string, allowImage bool) (b64 string, durable bool, err error) {
 	path = resolveHomeRel(path)
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -107,7 +118,7 @@ func FileRead(path string) (b64 string, durable bool, err error) {
 	if len(data) > MaxFileBytes {
 		return "", false, ErrFileTooBig(len(data))
 	}
-	if isBinary(data) {
+	if isBinary(data) && !(allowImage && file.IsImage(data)) {
 		return "", false, ErrBinary(path)
 	}
 	return base64.StdEncoding.EncodeToString(data), true, nil

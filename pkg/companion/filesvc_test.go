@@ -168,3 +168,50 @@ func TestResolveHomeRel(t *testing.T) {
 	}
 	os.Remove(absWrote)
 }
+
+func TestFileReadOptImage(t *testing.T) {
+	dir := t.TempDir()
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	img := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(img, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// text-only contract refuses the binary image (D-08)
+	if _, _, err := FileReadOpt(img, false); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("FileReadOpt(png,false) err = %v, want binary refusal", err)
+	}
+	// image-aware read returns the exact bytes base64-encoded
+	b64, durable, err := FileReadOpt(img, true)
+	if err != nil || !durable {
+		t.Fatalf("FileReadOpt(png,true): %v durable=%v", err, durable)
+	}
+	raw, derr := base64.StdEncoding.DecodeString(b64)
+	if derr != nil || string(raw) != string(png) {
+		t.Fatalf("image bytes mismatch: %x err=%v", raw, derr)
+	}
+	// known-but-unsupported image signatures also cross raw so the tool can
+	// answer with conversion advice (no transcoding here)
+	bmp := []byte{'B', 'M', 0x36, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 0x28, 0, 0, 0}
+	bmpPath := filepath.Join(dir, "legacy.bmp")
+	if err := os.WriteFile(bmpPath, bmp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := FileReadOpt(bmpPath, true); err != nil {
+		t.Fatalf("FileReadOpt(bmp,true): %v", err)
+	}
+	// allow_image must not open the door for unrecognized binaries / audio
+	bin := filepath.Join(dir, "blob.bin")
+	if err := os.WriteFile(bin, []byte{0x00, 0x01, 0x02, 0x03}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := FileReadOpt(bin, true); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("FileReadOpt(unknown binary,true) err = %v, want binary refusal", err)
+	}
+	wav := filepath.Join(dir, "clip.wav")
+	if err := os.WriteFile(wav, []byte("RIFF\x24\x00\x00\x00WAVEfmt "), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := FileReadOpt(wav, true); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("FileReadOpt(wav,true) err = %v, want binary refusal (audio out of scope)", err)
+	}
+}

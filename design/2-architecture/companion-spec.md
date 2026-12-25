@@ -129,8 +129,9 @@ why-not: chunked streaming now — protocol complexity before demand; YAGNI with
 |:--|:--|:--|:--|
 | detect + bounded rejection advice (chosen) | context tax | honest; advice bounded (D-30) | one extra exec for legit binaries |
 | auto-base64 everything | no rejection | zero friction | 100MB .so into agent context |
+| supported images → MCP content block (v0.4.0) | multimodal agents need images, not base64 text | standard image block; text-only clients get metadata + runtime notice | PNG/JPEG/GIF/WebP only; bounded by limits.media_max_bytes (default 8MB); known unsupported image formats get conversion advice |
 
-why-not: auto-base64 everything — a 100MB .so into agent context is the context tax; no middle path is honest.
+why-not: auto-base64 everything — a 100MB .so into agent context is the context tax; no middle path is honest. Image is the narrow exception for v0.4.0: PNG/JPEG/GIF/WebP magic bytes return raw bytes as an MCP `image` content block (not base64-in-text), with `allow_image=true` on companion `file.read` (protocol 1.3.0); audio/video and every other binary stay refused. BMP/TIFF/HEIC/HEIF/AVIF are recognized only to return conversion advice, never transcoded server-side.
 
 ### D-09: path freedom
 | Option | Premise | Pros | Cons |

@@ -507,6 +507,26 @@ func (m *remoteMachine) ReadFile(ctx context.Context, id resource.ResourceID, pa
 	return m.be.ReadFile(ctx, m.name, path)
 }
 
+// ReadFileBytes is the image-aware twin of ReadFile: companion-first with
+// the same typed-refusal / transport-fallback rule.
+func (m *remoteMachine) ReadFileBytes(ctx context.Context, id resource.ResourceID, path string) ([]byte, error) {
+	m.wakeForWork()
+	if m.cc != nil && m.CompanionState() == orchestrator.CompanionStateActive {
+		raw, _, err := m.cc.FileReadBytesViaProtocol(ctx, path)
+		if err == nil {
+			return raw, nil
+		}
+		if !remote.IsTransportErr(err) {
+			return nil, err
+		}
+		if raw2, thinErr := m.be.ReadFileBytes(ctx, m.name, path); thinErr == nil {
+			return raw2, nil
+		}
+		return nil, err
+	}
+	return m.be.ReadFileBytes(ctx, m.name, path)
+}
+
 func (m *remoteMachine) WriteFile(ctx context.Context, id resource.ResourceID, path, content string) error {
 	m.wakeForWork() // parked machines self-heal on work ops (AD-041 revision)
 	if m.cc != nil && m.CompanionState() == orchestrator.CompanionStateActive {
@@ -643,6 +663,10 @@ func sessionToFace(s *orchestrator.SessionInfo) *mcpserver.ShellInfo {
 
 func (a orchestratorFaceAdapter) FileRead(ctx context.Context, machine, path string) (string, error) {
 	return a.o.FileRead(ctx, machine, path)
+}
+
+func (a orchestratorFaceAdapter) FileReadBytes(ctx context.Context, machine, path string) ([]byte, error) {
+	return a.o.FileReadBytes(ctx, machine, path)
 }
 
 func (a orchestratorFaceAdapter) FileWrite(ctx context.Context, machine, path, content string) error {

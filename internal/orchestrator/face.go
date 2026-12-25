@@ -35,6 +35,7 @@ type asyncExecFace interface {
 
 type fileFace interface {
 	ReadFile(ctx context.Context, id resource.ResourceID, path string) (string, error)
+	ReadFileBytes(ctx context.Context, id resource.ResourceID, path string) ([]byte, error)
 	WriteFile(ctx context.Context, id resource.ResourceID, path, content string) error
 }
 
@@ -199,6 +200,26 @@ func (o *Orchestrator) FileRead(ctx context.Context, machine, path string) (stri
 	gate.RLock()
 	defer gate.RUnlock()
 	return ff.ReadFile(ctx, id, path)
+}
+
+// FileReadBytes is the raw/image-aware read used by file_read (MCP image
+// content blocks): text or recognized image bytes return untouched; every
+// other binary is refused by the backend (D-08).
+func (o *Orchestrator) FileReadBytes(ctx context.Context, machine, path string) ([]byte, error) {
+	be, id, err := o.routeFile(machine)
+	if err != nil {
+		return nil, err
+	}
+	ff, ok := be.(fileFace)
+	if !ok {
+		return nil, fmt.Errorf("machine %q does not support files", machine)
+	}
+	name := lastSeg(string(id))
+	o.machineTouch(name)
+	gate := o.machineGate(name)
+	gate.RLock()
+	defer gate.RUnlock()
+	return ff.ReadFileBytes(ctx, id, path)
 }
 
 func (o *Orchestrator) FileWrite(ctx context.Context, machine, path, content string) error {

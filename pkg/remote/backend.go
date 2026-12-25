@@ -435,12 +435,35 @@ func (b *Backend) Exec(ctx context.Context, machine, cmd string, opts ...ExecOpt
 }
 
 // ReadFile reads via SFTP (byte stream — no encoding issues, thin-mode tier ✅).
+// Text-only contract: any binary (including images) is refused (D-08).
 func (b *Backend) ReadFile(ctx context.Context, machine, path string) (string, error) {
 	data, err := b.sftpRead(ctx, machine, path)
 	if err != nil {
 		return "", err
 	}
+	if len(data) > file.MaxFileBytes {
+		return "", fmt.Errorf("read %q: %d bytes exceeds the %d MB file cap (D-07)", path, len(data), file.MaxFileBytes/(1024*1024))
+	}
+	if file.IsBinary(data) {
+		return "", file.ErrBinary
+	}
 	return string(file.DecodeText(data)), nil
+}
+
+// ReadFileBytes is the thin-mode image-aware raw read: text and recognized
+// image signatures pass; any other binary is refused per D-08.
+func (b *Backend) ReadFileBytes(ctx context.Context, machine, path string) ([]byte, error) {
+	data, err := b.sftpRead(ctx, machine, path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > file.MaxFileBytes {
+		return nil, fmt.Errorf("read %q: %d bytes exceeds the %d MB file cap (D-07)", path, len(data), file.MaxFileBytes/(1024*1024))
+	}
+	if file.IsBinary(data) && !file.IsImage(data) {
+		return nil, file.ErrBinary
+	}
+	return data, nil
 }
 
 // WriteFile writes atomically via SFTP (temp + rename), content normalized.

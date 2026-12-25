@@ -552,3 +552,30 @@ func TestImageModeExecCwdPinned(t *testing.T) {
 		t.Fatalf("image-mode async exec cwd = %q, want %s (pinned)", strings.TrimSpace(got), WorkdirInContainer)
 	}
 }
+
+func TestFileImageBytes(t *testing.T) {
+	b := newBackend(t)
+	ctx := context.Background()
+	meta, _ := b.Create(ctx, "t-img-1", spec("t-img-1"))
+	defer b.Remove(ctx, meta.ID, true)
+
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 1}
+	if _, err := b.Exec(ctx, meta.ID, `printf '\211PNG\r\n\032\n\000\001' > /workspace/shot.png`); err != nil {
+		t.Fatalf("create png: %v", err)
+	}
+	raw, err := b.ReadFileBytes(ctx, meta.ID, "/workspace/shot.png")
+	if err != nil || string(raw) != string(png) {
+		t.Fatalf("ReadFileBytes png: %x err=%v", raw, err)
+	}
+	// text-only ReadFile still refuses binary image (D-08)
+	if _, err := b.ReadFile(ctx, meta.ID, "/workspace/shot.png"); err == nil {
+		t.Fatal("ReadFile png must be refused")
+	}
+	// unknown binary is refused on the bytes path too
+	if _, err := b.Exec(ctx, meta.ID, `printf '\000\001\002\003' > /workspace/blob.bin`); err != nil {
+		t.Fatalf("create blob: %v", err)
+	}
+	if _, err := b.ReadFileBytes(ctx, meta.ID, "/workspace/blob.bin"); err == nil {
+		t.Fatal("ReadFileBytes unknown binary must be refused")
+	}
+}

@@ -217,10 +217,11 @@ func main() {
 
 	// MCP face
 	srv := mcpserver.New(mcpserver.Deps{
-		Store:  st,
-		Audit:  bus,
-		Tenant: "default",
-		Orch:   orchestratorFaceAdapter{orch},
+		Store:         st,
+		Audit:         bus,
+		Tenant:        "default",
+		Orch:          orchestratorFaceAdapter{orch},
+		MediaMaxBytes: cfg.ResolveMediaMaxBytes(),
 	})
 	log.Printf("sandboxd ready: work_home=%s machines=%d", cfg.Storage.WorkHome, len(cfg.Machines))
 
