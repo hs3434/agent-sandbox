@@ -2054,7 +2054,16 @@ dead），持续两个月才被全项目审计暴露。纪律：
   用户 cmd 与记账语句放同一层 shell，`exit` 终止的是 wrapper 本身，
   记账永不执行。修：cmd 下放子结构（PS：`powershell -NoProfile
   -Command <cmd>`；POSIX：`( cmd )` 子 shell），外层记账必活，
-  $LASTEXITCODE/$? 是真值。128+ 子码仍编码 sig:N-128，词表不变。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  $LASTEXITCODE/$? 是真值。128+ 子码仍编码 sig:N-128，词表不变。⑨ **v0.3.0 生产轮 ㊿——陈旧 drop 竞态**：v0.3.0 镜像
+  生产测试 F5 抓到 disconnect→connect 序列后行卡死 offline：旧连接的
+  EOF 迟到（Park 关闭后 events pump 才读到），无守卫的 drop() 把
+  **新**连接 nil 掉并 fire channelDown，把已重连机器的行重新冻结，
+  直到下一次工作操作的对账才翻正。修：dropConn(ec, err) 连接身份
+  守卫——events pump 只允许掉**本轮**的连接；陈旧 drop 记日志忽略
+  （直接路径 drop(why) 保持无条件——它们失败在当下）。回归测试
+  §15.1 正反配对：当前连接 drop 必须拆除状态+触发 channelDown
+  （正臂）；陈旧连接 drop 必须新连接原封不动+钩子沉默（反臂，
+  500ms 窗口覆盖异步 dispatcher）。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249

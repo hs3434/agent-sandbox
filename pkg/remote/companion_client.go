@@ -581,7 +581,11 @@ func (c *CompanionClient) pumpEvents(ec net.Conn, br *bufio.Reader, subID string
 	for {
 		m, err := protocol.ReadMessage(br)
 		if err != nil {
-			c.drop(err) // shared state: main conn rides the same daemon
+			// identity-guarded drop (2026-12-25 stale-drop incident): this
+			// pump reads THIS round's conn; if Park+redial already replaced
+			// it, the late EOF must not tear down the fresh channel or
+			// re-freeze a reconnected machine's rows
+			c.dropConn(ec, err)
 			return
 		}
 		if m.ID == subID {
@@ -720,10 +724,27 @@ func (c *CompanionClient) interpretForTest(msg *protocol.Message, wantID string)
 	return c.interpret(msg, wantID)
 }
 
-// drop tears the channel down and records the L2 flip.
+// drop tears the channel down and records the L2 flip. Guarded by
+// connection identity (2026-12-25 stale-drop incident): callers hold a
+// possibly-outdated conn — an OLD connection's EOF arriving after Park +
+// redial must NOT nil the fresh conn or fire channelDown (it froze an
+// already-reconnected machine's rows until the next work op reconciled
+// them). Only a drop of the CURRENT connection is a live event; stale
+// drops are logged and ignored.
 func (c *CompanionClient) drop(why error) {
-	log.Printf("companion %q drop: %v", c.machine, why)
+	c.dropConn(nil, why)
+}
+
+// dropConn is drop with identity verification: only when current == nil
+// (unconditional — direct paths that just failed on whatever is current)
+// or current == c.conn does the tear-down proceed.
+func (c *CompanionClient) dropConn(current net.Conn, why error) {
 	c.mu.Lock()
+	if current != nil && c.conn != current {
+		c.mu.Unlock()
+		log.Printf("companion %q stale drop ignored (%v): the failed conn is no longer current", c.machine, why)
+		return
+	}
 	conn := c.conn
 	c.conn, c.br = nil, nil
 	c.state = "disconnected"
