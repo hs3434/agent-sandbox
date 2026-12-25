@@ -104,6 +104,17 @@ func TestBlockingExecTimeoutKillsProcessGroup(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("timeout kill took %v — process group not killed", elapsed)
 	}
+	// The expiry kill must reap ONLY the exec's tree — never the body
+	// (2026-12-25 prod finding: a pid-0 inspect race ran `pkill -P 0` which
+	// matched PID 1 and TERM'd the carrier, stopping the whole container).
+	// Same-surface positive arm: the container must still exec afterwards.
+	res2, err := b.Exec(ctx, meta.ID, "echo alive-after-timeout", ExecOptions{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("follow-up exec after timeout kill: %v (container died with the expired exec)", err)
+	}
+	if res2.ExitCode != 0 || res2.Stdout != "alive-after-timeout\n" {
+		t.Fatalf("follow-up exec = %+v, want alive", res2)
+	}
 }
 
 func TestAsyncExecHandleLedger(t *testing.T) {

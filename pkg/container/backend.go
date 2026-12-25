@@ -383,24 +383,41 @@ func (b *Backend) Exec(ctx context.Context, id resource.ResourceID, cmd string, 
 	defer timer.Stop()
 	var timedOut bool
 	var execPid int
-	// fetch the exec's own pid so expiry can kill exactly this command tree
-	if insp, err := b.cli.ContainerExecInspect(ctx, attach.ID); err == nil {
-		execPid = insp.Pid
+	// fetch the exec's own pid so expiry can kill exactly this command
+	// tree. pid 0 is NOT "nothing": `pkill -P 0` matches every process
+	// whose parent is 0 (PID 1 in the container) and `kill 0` signals the
+	// caller's whole process group — observed live (2026-12-25
+	// full-feature prod test): ContainerExecInspect can report Pid=0 right
+	// after attach while the exec is still starting, the "timeout kill"
+	// then TERM'd PID 1 (the body carrier traps TERM → exit 0) and the
+	// WHOLE CONTAINER stopped. Resolve lazily (re-inspect at expiry) and
+	// NEVER run the kill with a non-positive pid.
+	fetchExecPid := func() int {
+		if insp, err := b.cli.ContainerExecInspect(ctx, attach.ID); err == nil {
+			return insp.Pid
+		}
+		return 0
 	}
+	execPid = fetchExecPid()
 	select {
 	case <-done:
 	case <-timer.C:
 		timedOut = true
-		// deterministic expiry (spec §4.2): kill the exec pid and its whole
-		// process tree via pkill -T (parent-tree), fallback plain pid kill.
-		// docker exec has no process-group semantics; the honest equivalent
-		// is "kill this exec's pid + its children".
-		killCmd := fmt.Sprintf("pkill -TERM -P %d 2>/dev/null; kill -TERM %d 2>/dev/null; sleep 0.2; pkill -KILL -P %d 2>/dev/null; kill -KILL %d 2>/dev/null; true",
-			execPid, execPid, execPid, execPid)
-		killCfg := container.ExecOptions{Cmd: []string{"/bin/sh", "-c", killCmd},
-			AttachStdout: false, AttachStderr: false, Detach: true}
-		if k, err := b.cli.ContainerExecCreate(ctx, b.containerName(id), killCfg); err == nil {
-			_ = b.cli.ContainerExecStart(ctx, k.ID, container.ExecStartOptions{Detach: true})
+		if execPid <= 0 {
+			execPid = fetchExecPid()
+		}
+		if execPid > 0 {
+			// deterministic expiry (spec §4.2): kill the exec pid and its
+			// whole process tree via pkill -T (parent-tree), fallback plain
+			// pid kill. docker exec has no process-group semantics; the
+			// honest equivalent is "kill this exec's pid + its children".
+			killCmd := fmt.Sprintf("pkill -TERM -P %d 2>/dev/null; kill -TERM %d 2>/dev/null; sleep 0.2; pkill -KILL -P %d 2>/dev/null; kill -KILL %d 2>/dev/null; true",
+				execPid, execPid, execPid, execPid)
+			killCfg := container.ExecOptions{Cmd: []string{"/bin/sh", "-c", killCmd},
+				AttachStdout: false, AttachStderr: false, Detach: true}
+			if k, err := b.cli.ContainerExecCreate(ctx, b.containerName(id), killCfg); err == nil {
+				_ = b.cli.ContainerExecStart(ctx, k.ID, container.ExecStartOptions{Detach: true})
+			}
 		}
 		// force-close the attach stream so <-done unblocks even if the
 		// container-side stream lingers
