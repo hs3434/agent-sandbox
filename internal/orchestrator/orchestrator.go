@@ -742,8 +742,16 @@ func (o *Orchestrator) backgroundReconcilePass() {
 		if !ok {
 			continue
 		}
-		if st := cs.CompanionState(); st == "parked" || st == "connected" {
-			continue // parked = frozen by design; connected = bridge pushes truth
+		// vocabulary fix (2026-12-25 prod-test F5): CompanionState answers
+		// active|stale|down|parked|absent — there is NO "connected". The
+		// old guard compared "connected", matched nothing, and flipped a
+		// HEALTHY active machine's running rows offline on every 2min tick
+		// (boot+2min rows_offline "(events bridge down)" on a live machine).
+		// active/stale = bridge alive, truth pushes (stale only means the
+		// handler is in for a deployer swap; the channel still answers).
+		switch st := cs.CompanionState(); st {
+		case "parked", "active", "stale":
+			continue
 		}
 		// bridge down/disconnected/reconnecting: running rows unreadable
 		envID := o.idFor(machine)
