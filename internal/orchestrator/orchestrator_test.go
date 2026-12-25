@@ -715,12 +715,18 @@ func TestMachineIdleSweepGuardsAndParks(t *testing.T) {
 	orch, bus := newSessionHarness(t)
 	mc := &fakeMachineConn{connErr: map[string]error{}}
 	orch.machineConn = mc
-	orch.machineIdle = 100 * time.Millisecond
+	// CI-flake harden (2026-12-25): the wall clock must not race the test.
+	// A 100ms TTL made m1 (touched once at test start) age out mid-test on
+	// slow runners — m1 got swept too, tripping whichever guard assertion
+	// ran next (seen: "sweep count = 2, want 1" and the guard-3 message).
+	// Hour-scale windows: fresh means "touched seconds ago << 1h", stale
+	// means "-2h >> 1h" — the test's intent without the stopwatch.
+	orch.machineIdle = time.Hour
 	orch.machineUsed = map[string]time.Time{}
 	orch.machineInflight = map[string]int{}
 	orch.gates = map[string]*sync.RWMutex{}
 
-	stale := time.Now().Add(-time.Hour)
+	stale := time.Now().Add(-2 * time.Hour)
 	orch.machineTouch("m1")
 	orch.machineUsed["m2"] = stale // idle beyond the window
 
