@@ -1270,12 +1270,14 @@ func (o *Orchestrator) ShellNew(ctx context.Context, machine, purpose string) (*
 		o.auditEvent(resource.ResourceID(name), "process_event", "shell session died", did)
 		teardown()
 	})
+	now := time.Now()
 	o.mu.Lock()
 	if o.sessions == nil {
 		o.sessions = map[string]*sessionRecord{}
 	}
-	o.sessions[id] = &sessionRecord{s: s, purpose: purpose, created: time.Now(), lastUsed: time.Now()}
-	info := &SessionInfo{ID: id, Env: name, Dialect: d.Name(), Purpose: purpose, State: "ready"}
+	o.sessions[id] = &sessionRecord{s: s, purpose: purpose, created: now, lastUsed: now}
+	info := &SessionInfo{ID: id, Env: name, Dialect: d.Name(), Purpose: purpose,
+		State: "ready", Created: now.UTC().Format(time.RFC3339)}
 	// Session-cap notice (AD-028 revised: notice-soft, never hard-refuse) —
 	// counted HERE, not in the backends: o.sessions is the one authoritative
 	// lifecycle registry (covers ssh AND docker paths), and release piggybacks
