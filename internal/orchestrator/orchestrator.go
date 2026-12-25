@@ -189,6 +189,19 @@ func New(deps Deps) (*Orchestrator, error) {
 	}); ok {
 		be.SetHandleDeadHook(o.markHandleDead)
 	}
+	// Companion machines get the same construction-time wiring (2026-12-25
+	// restart test): they were wired only on the lazy spawn path, so after
+	// a daemon restart a PRE-EXISTING companion row's death push had no
+	// subscriber (async_kill killed the process, companion pushed, nobody
+	// home — the row stayed running forever). Wire every named machine now;
+	// hot-added machines are wired in HotAdd.
+	for _, be := range deps.Backends {
+		if hk, ok := be.(interface {
+			SetHandleDeadHook(func(handleID string, terminal string))
+		}); ok {
+			hk.SetHandleDeadHook(o.markHandleDead)
+		}
+	}
 	o.startCaptureSweep()
 	o.startSessionSweep()
 	o.startMachineIdleSweep()

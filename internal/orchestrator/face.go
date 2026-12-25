@@ -1099,7 +1099,17 @@ func (o *Orchestrator) backendFor(name string) any {
 
 // HotAdd registers a hot-reload machine in the routing view (compose-side
 // reloadPass calls it per added/changed machine). Nil value = masked.
+// A newly added machine also gets the construction-time death hook wiring
+// (see New): without it a pre-existing/reconciled companion row's death
+// push would have no subscriber after a hot add.
 func (o *Orchestrator) HotAdd(name string, be any) {
+	if be != nil {
+		if hk, ok := be.(interface {
+			SetHandleDeadHook(func(handleID string, terminal string))
+		}); ok {
+			hk.SetHandleDeadHook(o.markHandleDead)
+		}
+	}
 	o.hotMu.Lock()
 	defer o.hotMu.Unlock()
 	if o.hotBackends == nil {
