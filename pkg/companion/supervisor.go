@@ -548,7 +548,14 @@ func (s *Supervisor) reapBatch() {
 	s.mu.Lock()
 	var cands []*Proc
 	for _, p := range s.procs {
-		if p.State == ProcRunning && !pidAlive(p.PGID) {
+		// Reservation window (2026-12-25 forensics): ExecAsync allocates the
+		// row with PGID 0; the fork + SetPGID happen right after in the
+		// handler. A reaper tick landing in between used to call
+		// pidAlive(0)=false and judge the fresh row exit_unknown —
+		// forensics line: lifetime_ms 4, pgid 0, process actually spawned
+		// right after (the original "spawn-instant-death" mystery).
+		// PGID<=1 is never a real child process group: not probeable yet.
+		if p.State == ProcRunning && p.PGID > 1 && !pidAlive(p.PGID) {
 			cands = append(cands, p)
 		}
 	}

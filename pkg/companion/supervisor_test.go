@@ -36,6 +36,29 @@ func TestExecAsyncIdempotency(t *testing.T) {
 	}
 }
 
+func TestReservedRowNotReapedBeforeFork(t *testing.T) {
+	// spawn-instant-death forensics (2026-12-25): the reserved row (PGID 0,
+	// fork+SetPGID not yet done) must survive a reaper tick. Old filter:
+	// pidAlive(0)=false -> judged exit_unknown (lifetime_ms 4, pgid 0)
+	// while the real process went on to spawn.
+	s, _ := NewSupervisor(t.TempDir())
+	h, _, err := s.ExecAsync("req-reserve", "sleep 5", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.reapBatch()
+	if p, ok := s.Wait(h); !ok || p.State != ProcRunning {
+		t.Fatalf("reserved row (pgid 0) judged %v — reaper must skip un-forked rows", p)
+	}
+	// NEGATIVE arm (same surface): a real-but-dead pgid is still judged —
+	// the skip must be narrow (pgid<=1 only).
+	s.SetPGID(h, 999999)
+	s.reapBatch()
+	if p, _ := s.Wait(h); p.State == ProcRunning {
+		t.Fatalf("dead-pgid row still running — reaper skip too broad")
+	}
+}
+
 func TestTableCapTyped(t *testing.T) {
 	s, _ := NewSupervisor(t.TempDir())
 	s.Start() // reaper must run: terminal flip is what reopens the cap
