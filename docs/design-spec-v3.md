@@ -2092,7 +2092,12 @@ dead），持续两个月才被全项目审计暴露。纪律：
   套件收进仓库 tests/e2e/（full_feature 59 项 + fault_replay 20 项），
   发布前必须对候选构建与发布镜像复跑；② CompanionState 词表改共享
   常量 orchestrator.CompanionState*（生产/消费同源，漂移变编译错误）
-  + 五态全量正反测试；③ 纪律：每修一个 bug 先补同面正反单测再发布。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
+  + 五态全量正反测试；③ 纪律：每修一个 bug 先补同面正反单测再发布。⑭ **随机不变量探索层**（操作人提出"固定 e2e 会固化遗漏"）
+  ——三层测试：固定 e2e（回归闸门，必跑）/ 不变量随机探索
+  tests/e2e/fuzz_explore.py（每轮新种子，随机 21 工具序列 + 不变量
+  oracle，失败带 seed 可回放并收缩进固定回归）/ 单测。首轮即抓到
+  events cursor 契约 bug：追平无新事件时 cursor 回 0（0=TAIL 语义 →
+  下次回退重拿最新窗口）；修：追平回显调用方 cursor + 回归测试。⑦ **Python 版退役**——sandbox-mcp 仓库本地删除
   （历史保留在 GitHub sandbox-env-mcp 远端；删前确认零未推送提交），
   内嵌 config/（auth_tokens + windows_rsa）随之销毁；vps04 的
   sandbox-mcp 审计备份（12003 行，696 行含敏感物：354 token / 249

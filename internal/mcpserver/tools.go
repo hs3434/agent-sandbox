@@ -494,6 +494,12 @@ func (s *Server) toolEvents(ctx context.Context, args json.RawMessage) (any, err
 		})
 	}
 	next := int64(0)
+	if after > 0 {
+		// caught up (no new events): echo the caller's cursor. Falling back
+		// to 0 would mean TAIL on the next call — a rewind/duplicate
+		// (2026-12-25 fuzz_explore finding: monotonic cursor contract).
+		next = after
+	}
 	if n := len(evs); n > 0 {
 		next = evs[n-1].Seq // real storage cursor (feed it back as after_seq)
 	}

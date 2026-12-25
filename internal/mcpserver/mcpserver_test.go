@@ -115,6 +115,53 @@ func containsSub(s, sub string) bool {
 	})()
 }
 
+// TestEventsCursorEchoesWhenCaughtUp (2026-12-25 fuzz_explore finding):
+// a caught-up call (after_seq = newest seq, no new events) used to return
+// cursor=0 — which the contract treats as TAIL on the next call, rewinding
+// and duplicating the newest window. The cursor must echo the caller's.
+func TestEventsCursorEchoesWhenCaughtUp(t *testing.T) {
+	sink, _ := audit.OpenSQLite(filepath.Join(t.TempDir(), "audit.db"))
+	defer sink.Close()
+	bus := audit.NewBus(sink)
+	srv := New(Deps{Audit: bus, Tenant: "local"})
+	for i := 0; i < 3; i++ {
+		_ = bus.Emit(audit.Event{Tenant: "local", Action: "tick", Outcome: audit.OutcomeOK})
+	}
+	ctx := context.Background()
+	type evResp struct {
+		Events []map[string]any `json:"events"`
+		Cursor int64            `json:"cursor"`
+	}
+	var r1 evResp
+	raw, err := srv.CallTool(ctx, "events", map[string]any{"after_seq": 0})
+	if err != nil || json.Unmarshal(raw, &r1) != nil {
+		t.Fatalf("events tail: %v", err)
+	}
+	if len(r1.Events) != 3 || r1.Cursor == 0 {
+		t.Fatalf("tail shape: n=%d cursor=%d", len(r1.Events), r1.Cursor)
+	}
+	// caught up: must be empty and echo the cursor (NOT 0)
+	var r2 evResp
+	raw2, err := srv.CallTool(ctx, "events", map[string]any{"after_seq": r1.Cursor})
+	if err != nil || json.Unmarshal(raw2, &r2) != nil {
+		t.Fatalf("events caught-up: %v", err)
+	}
+	if len(r2.Events) != 0 {
+		t.Fatalf("caught-up events = %d, want 0", len(r2.Events))
+	}
+	if r2.Cursor != r1.Cursor {
+		t.Fatalf("cursor regressed %d → %d (0 means TAIL on next call — duplicates)", r1.Cursor, r2.Cursor)
+	}
+	// and the echoed cursor yields only the new event afterwards
+	_ = bus.Emit(audit.Event{Tenant: "local", Action: "tick4", Outcome: audit.OutcomeOK})
+	var r3 evResp
+	raw3, _ := srv.CallTool(ctx, "events", map[string]any{"after_seq": r2.Cursor})
+	_ = json.Unmarshal(raw3, &r3)
+	if len(r3.Events) != 1 || r3.Events[0]["action"] != "tick4" {
+		t.Fatalf("after-echo events = %v, want [tick4]", r3.Events)
+	}
+}
+
 // TestPiggybackDeliversEachEventOnce: the response body carries body events
 // exactly once per session (cursor semantics — no replay of history).
 func TestPiggybackDeliversEachEventOnce(t *testing.T) {
